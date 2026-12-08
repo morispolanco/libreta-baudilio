@@ -38,7 +38,7 @@ import {
 } from "@/types";
 import { SERIES_ROADMAP } from "@/data/series-roadmap";
 import GoogleAnalytics from "@/components/GoogleAnalytics";
-import AudioNarrator from "@/components/AudioNarrator";
+import ExternalAudioPlayer from "@/components/ExternalAudioPlayer";
 
 type ThemeMode = "papel" | "sepia" | "noche";
 
@@ -707,14 +707,10 @@ export default function ReaderApp({
 
             {currentChapter.status === "publicada" ? (
               <>
-                <AudioNarrator
+                <ExternalAudioPlayer
                   entregaNum={currentChapter.entrega_num}
                   title={currentChapter.title}
-                  chapterLabel={currentChapter.chapter_label}
-                  bodyText={currentChapter.body}
                   audioUrl={currentChapter.audio_url}
-                  voiceProfile={settings.tts_voice_profile || "serena_latino"}
-                  defaultRate={settings.tts_rate || 0.96}
                   accentClass={themeClasses.accent}
                   cardClass={themeClasses.card}
                   pillClass={themeClasses.pill}

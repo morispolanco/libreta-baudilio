@@ -36,8 +36,6 @@ export interface SiteSettings {
   store_price: string;
   promo_enabled: boolean;
   promo_text: string;
-  tts_voice_profile?: "serena_latino" | "relato_pausado" | "cronista_firme";
-  tts_rate?: number;
   admin_pin?: string;
 }
 

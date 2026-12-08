@@ -1401,7 +1401,7 @@ export default function AdminDashboard() {
 
                   <div>
                     <label className="block text-xs font-semibold mb-1">
-                      URL de audio narrado opcional (.mp3 / .ogg — si se deja vacío usa voz natural del navegador)
+                      URL del archivo de audio en servidor externo (.mp3 / .m4a / .ogg / Google Drive / Dropbox)
                     </label>
                     <input
                       type="url"
@@ -1914,31 +1914,7 @@ export default function AdminDashboard() {
                 />
               </div>
 
-              <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#E6DDD0] space-y-3">
-                <p className="text-xs font-semibold">
-                  Narración con voz masculina latinoamericana
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] text-[#6B5F52] mb-1">Estilo de voz</label>
-                    <select
-                      value={settings.tts_voice_profile || "serena_latino"}
-                      onChange={(e) =>
-                        setSettings({
-                          ...settings,
-                          tts_voice_profile: e.target.value as
-                            | "serena_latino"
-                            | "relato_pausado"
-                            | "cronista_firme",
-                        })
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
-                    >
-                      <option value="serena_latino">Voz masculina latinoamericana (Natural)</option>
-                      <option value="relato_pausado">Voz masculina serena (Ritmo pausado)</option>
-                      <option value="cronista_firme">Voz masculina de cronista (Ritmo firme)</option>
-                    </select>
-                  </div>
+              
                   <div>
                     <label className="block text-[11px] text-[#6B5F52] mb-1">Velocidad base</label>
                     <select

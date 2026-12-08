@@ -12,6 +12,7 @@ import {
   SubscriberRow,
   VisitRow,
 } from "@/types";
+import { normalizeExternalAudioUrl } from "@/lib/audio-url";
 
 function getConnectionString(): string {
   return (
@@ -61,9 +62,12 @@ export async function ensureDatabaseReady(): Promise<void> {
         question TEXT NOT NULL DEFAULT '',
         next_teaser TEXT NOT NULL DEFAULT '',
         reading_minutes INTEGER NOT NULL DEFAULT 6,
+        audio_url TEXT NOT NULL DEFAULT '',
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `;
+
+    await sql`ALTER TABLE chapters ADD COLUMN IF NOT EXISTS audio_url TEXT NOT NULL DEFAULT ''`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS visits (
@@ -94,10 +98,7 @@ export async function ensureDatabaseReady(): Promise<void> {
       )
     `;
 
-    // Migraciones seguras si existía v1
     await sql`ALTER TABLE visits ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT FALSE`;
-    await sql`ALTER TABLE chapters ADD COLUMN IF NOT EXISTS audio_url TEXT NOT NULL DEFAULT ''`;
-
     await sql`CREATE INDEX IF NOT EXISTS idx_visits_created_at ON visits(created_at DESC)`;
     await sql`CREATE INDEX IF NOT EXISTS idx_visits_entrega_num ON visits(entrega_num)`;
     await sql`CREATE INDEX IF NOT EXISTS idx_visits_visitor_id ON visits(visitor_id)`;
@@ -158,11 +159,8 @@ export async function ensureDatabaseReady(): Promise<void> {
       )
     `;
 
-    // Migraciones seguras en settings si existía v1
     await sql`ALTER TABLE settings ADD COLUMN IF NOT EXISTS whatsapp_group_url TEXT NOT NULL DEFAULT ''`;
     await sql`ALTER TABLE settings ADD COLUMN IF NOT EXISTS ga4_id TEXT NOT NULL DEFAULT ''`;
-    await sql`ALTER TABLE settings ADD COLUMN IF NOT EXISTS tts_voice_profile TEXT NOT NULL DEFAULT 'serena_latino'`;
-    await sql`ALTER TABLE settings ADD COLUMN IF NOT EXISTS tts_rate REAL NOT NULL DEFAULT 0.96`;
 
     const defaultPin = (process.env.ADMIN_PIN || DEFAULT_SETTINGS.admin_pin || "1962").trim();
     await sql`
@@ -206,7 +204,7 @@ export async function ensureDatabaseReady(): Promise<void> {
             ${ch.entrega_num}, ${ch.book_num}, ${ch.book_title}, ${ch.title},
             ${ch.chapter_label}, ${ch.subtitle}, ${ch.publish_date}, ${ch.status},
             ${ch.epigraph}, ${ch.intro_note}, ${ch.body}, ${ch.quote},
-            ${ch.question}, ${ch.next_teaser}, ${ch.reading_minutes}, ${ch.audio_url || ""}
+            ${ch.question}, ${ch.next_teaser}, ${ch.reading_minutes}, ${normalizeExternalAudioUrl(ch.audio_url)}
           )
           ON CONFLICT (entrega_num) DO NOTHING
         `;
@@ -223,6 +221,7 @@ export async function ensureDatabaseReady(): Promise<void> {
 function mapChapterRow(row: Record<string, unknown>, includeDraftBody: boolean): Chapter {
   const status: ChapterStatus =
     row.status === "publicada" ? "publicada" : "proximamente";
+  const rawAudio = String(row.audio_url ?? "");
   return {
     id: typeof row.id === "number" ? row.id : undefined,
     entrega_num: Number(row.entrega_num),
@@ -240,7 +239,7 @@ function mapChapterRow(row: Record<string, unknown>, includeDraftBody: boolean):
     question: String(row.question ?? ""),
     next_teaser: String(row.next_teaser ?? ""),
     reading_minutes: Number(row.reading_minutes ?? 6),
-    audio_url: String(row.audio_url ?? ""),
+    audio_url: includeDraftBody || status === "publicada" ? normalizeExternalAudioUrl(rawAudio) : "",
   };
 }
 
@@ -249,6 +248,10 @@ export async function getChapters(includeDraftBody = false): Promise<Chapter[]> 
     return SEED_CHAPTERS.map((ch) => ({
       ...ch,
       body: includeDraftBody || ch.status === "publicada" ? ch.body : "",
+      audio_url:
+        includeDraftBody || ch.status === "publicada"
+          ? normalizeExternalAudioUrl(ch.audio_url)
+          : "",
     }));
   }
   await ensureDatabaseReady();
@@ -267,6 +270,10 @@ export async function getChapterByNum(
     return {
       ...found,
       body: includeDraftBody || found.status === "publicada" ? found.body : "",
+      audio_url:
+        includeDraftBody || found.status === "publicada"
+          ? normalizeExternalAudioUrl(found.audio_url)
+          : "",
     };
   }
   await ensureDatabaseReady();
@@ -282,6 +289,7 @@ export async function upsertChapter(ch: Chapter): Promise<Chapter> {
   const words = ch.body.trim() ? ch.body.trim().split(/\s+/).length : 0;
   const readingMinutes = ch.reading_minutes || Math.max(3, Math.ceil(words / 210));
   const status: ChapterStatus = ch.status === "publicada" ? "publicada" : "proximamente";
+  const cleanAudioUrl = normalizeExternalAudioUrl(ch.audio_url);
 
   const rows = await sql`
     INSERT INTO chapters (
@@ -294,7 +302,7 @@ export async function upsertChapter(ch: Chapter): Promise<Chapter> {
       ${ch.title}, ${ch.chapter_label || ""}, ${ch.subtitle || ""},
       ${ch.publish_date || ""}, ${status}, ${ch.epigraph || ""},
       ${ch.intro_note || ""}, ${ch.body || ""}, ${ch.quote || ""},
-      ${ch.question || ""}, ${ch.next_teaser || ""}, ${readingMinutes}, ${ch.audio_url || ""}, NOW()
+      ${ch.question || ""}, ${ch.next_teaser || ""}, ${readingMinutes}, ${cleanAudioUrl}, NOW()
     )
     ON CONFLICT (entrega_num) DO UPDATE SET
       book_num = EXCLUDED.book_num,
@@ -358,11 +366,6 @@ export async function getSettings(includePin = false): Promise<SiteSettings> {
     whatsapp_number: String(r.whatsapp_number ?? ""),
     whatsapp_group_url: String(r.whatsapp_group_url ?? ""),
     ga4_id: String(r.ga4_id ?? ""),
-    tts_voice_profile:
-      r.tts_voice_profile === "relato_pausado" || r.tts_voice_profile === "cronista_firme"
-        ? r.tts_voice_profile
-        : "serena_latino",
-    tts_rate: Number(r.tts_rate ?? 0.96) || 0.96,
     store_enabled: Boolean(r.store_enabled ?? true),
     store_title: String(r.store_title ?? DEFAULT_SETTINGS.store_title),
     store_description: String(r.store_description ?? DEFAULT_SETTINGS.store_description),
@@ -395,8 +398,6 @@ export async function updateSettings(data: Partial<SiteSettings>): Promise<SiteS
       whatsapp_number = ${merged.whatsapp_number},
       whatsapp_group_url = ${merged.whatsapp_group_url || ""},
       ga4_id = ${(merged.ga4_id || "").trim()},
-      tts_voice_profile = ${merged.tts_voice_profile || "serena_latino"},
-      tts_rate = ${Number(merged.tts_rate) || 0.96},
       store_enabled = ${merged.store_enabled},
       store_title = ${merged.store_title},
       store_description = ${merged.store_description},
@@ -701,7 +702,9 @@ export async function getVisitsForRange(
   await ensureDatabaseReady();
   const sql = getSql();
 
-  const hasEntregaFilter = entregaNum !== null && entregaNum !== undefined && !Number.isNaN(entregaNum);
+  const hasEntregaFilter =
+    entregaNum !== null && entregaNum !== undefined && !Number.isNaN(entregaNum);
+
   let rows: Record<string, unknown>[];
   if (range === "today") {
     rows = hasEntregaFilter
@@ -754,7 +757,6 @@ export async function seedDemoVisits(): Promise<number> {
   await ensureDatabaseReady();
   const sql = getSql();
 
-  // Limpia demos previos para no duplicar
   await sql`DELETE FROM visits WHERE is_demo = TRUE`;
 
   const samples = [
