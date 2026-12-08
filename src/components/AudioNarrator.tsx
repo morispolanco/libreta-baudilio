@@ -128,11 +128,9 @@ const FEMALE_NAME_KEYWORDS = [
 function scoreLatinMaleVoice(voice: SpeechSynthesisVoice): number {
   const lang = (voice.lang || "").toLowerCase().replace("_", "-");
   const name = (voice.name || "").toLowerCase();
-
   if (!lang.startsWith("es")) return -999;
 
   let score = 0;
-
   const latamIdx = PREFERRED_LATAM_LOCALES.findIndex((loc) => lang.startsWith(loc));
   if (latamIdx === 0) score += 65;
   else if (latamIdx > 0) score += 55 - latamIdx * 2;
@@ -150,10 +148,8 @@ function scoreLatinMaleVoice(voice: SpeechSynthesisVoice): number {
 
   const hasMaleHint = MALE_NAME_KEYWORDS.some((kw) => name.includes(kw));
   const hasFemaleHint = FEMALE_NAME_KEYWORDS.some((kw) => name.includes(kw));
-
   if (hasMaleHint) score += 50;
   if (hasFemaleHint && !hasMaleHint) score -= 80;
-
   if (lang.endsWith("-es") && !hasMaleHint) score -= 15;
 
   return score;
@@ -217,23 +213,34 @@ export default function AudioNarrator({
   const hasStudioAudio = Boolean(audioUrl && audioUrl.trim().length > 0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
+  // Modo natural por defecto ("natural") vs respaldo de voz del navegador ("navegador")
+  const [engineMode, setEngineMode] = useState<"natural" | "navegador">("natural");
+  const [naturalPlaying, setNaturalPlaying] = useState(false);
+  const [naturalLoading, setNaturalLoading] = useState(false);
+  const [naturalSeg, setNaturalSeg] = useState(0);
+  const [naturalTotalSegs, setNaturalTotalSegs] = useState(1);
+  const [naturalError, setNaturalError] = useState("");
+
+  // Reproductor de audio grabado si hay audio_url
   const [studioPlaying, setStudioPlaying] = useState(false);
   const [studioProgress, setStudioProgress] = useState(0);
   const [studioTime, setStudioTime] = useState("0:00");
   const [studioDuration, setStudioDuration] = useState("0:00");
 
-  const [ttsSupported, setTtsSupported] = useState(false);
+  // Respaldo de voz del navegador
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [selectedVoiceUri, setSelectedVoiceUri] = useState<string>("");
-  const [speaking, setSpeaking] = useState(false);
-  const [paused, setPaused] = useState(false);
+  const [browserSpeaking, setBrowserSpeaking] = useState(false);
+  const [browserPaused, setBrowserPaused] = useState(false);
   const [chunkIndex, setChunkIndex] = useState(0);
   const [rate, setRate] = useState<number>(defaultRate || 0.96);
 
-  const speakingRef = useRef(false);
-  const pausedRef = useRef(false);
-  const chunkIndexRef = useRef(0);
+  const naturalPlayingRef = useRef(false);
+  const naturalSegRef = useRef(0);
   const rateRef = useRef(rate);
+  const browserSpeakingRef = useRef(false);
+  const browserPausedRef = useRef(false);
+  const chunkIndexRef = useRef(0);
   const chunksRef = useRef<string[]>([]);
 
   useEffect(() => {
@@ -247,96 +254,172 @@ export default function AudioNarrator({
   const chunks = useMemo(() => splitIntoSpeechChunks(bodyText), [bodyText]);
   chunksRef.current = chunks;
 
-  const profileConfig = useMemo(() => {
-    if (voiceProfile === "relato_pausado") {
-      return { pitch: 0.92, rateAdjust: -0.04, label: "Voz masculina serena · Ritmo pausado" };
-    }
-    if (voiceProfile === "cronista_firme") {
-      return { pitch: 0.96, rateAdjust: 0.02, label: "Voz masculina de cronista · Ritmo firme" };
-    }
-    return { pitch: 0.94, rateAdjust: 0, label: "Voz masculina latinoamericana · Natural" };
+  const profileLabel = useMemo(() => {
+    if (voiceProfile === "relato_pausado") return "Voz masculina natural · Ritmo pausado";
+    if (voiceProfile === "cronista_firme") return "Voz masculina natural · Cronista";
+    return "Voz masculina natural latinoamericana";
   }, [voiceProfile]);
 
   useEffect(() => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    setTtsSupported(true);
-
     const loadVoices = () => {
       const list = window.speechSynthesis.getVoices() || [];
       const spanishVoices = list
         .filter((v) => (v.lang || "").toLowerCase().startsWith("es"))
         .sort((a, b) => scoreLatinMaleVoice(b) - scoreLatinMaleVoice(a));
-
       const pool = spanishVoices.length > 0 ? spanishVoices : list;
       setVoices(pool);
-
-      if (spanishVoices.length > 0) {
-        let savedUri = "";
-        try {
-          savedUri = localStorage.getItem("baudilio_male_voice_uri") || "";
-        } catch {
-          // ignore
-        }
-        const savedMatch = spanishVoices.find((v) => v.voiceURI === savedUri);
-        if (savedMatch) {
-          setSelectedVoiceUri(savedMatch.voiceURI);
-        } else {
-          setSelectedVoiceUri(spanishVoices[0].voiceURI);
-        }
+      if (spanishVoices.length > 0 && !selectedVoiceUri) {
+        setSelectedVoiceUri(spanishVoices[0].voiceURI);
       }
     };
-
     loadVoices();
     window.speechSynthesis.onvoiceschanged = loadVoices;
-
     return () => {
-      if (window.speechSynthesis) {
-        window.speechSynthesis.onvoiceschanged = null;
-      }
+      if (window.speechSynthesis) window.speechSynthesis.onvoiceschanged = null;
     };
-  }, []);
+  }, [selectedVoiceUri]);
 
-  const stopSpeech = useCallback(() => {
-    speakingRef.current = false;
-    pausedRef.current = false;
+  const stopAll = useCallback(() => {
+    naturalPlayingRef.current = false;
+    naturalSegRef.current = 0;
+    setNaturalPlaying(false);
+    setNaturalLoading(false);
+    setNaturalSeg(0);
+
+    browserSpeakingRef.current = false;
+    browserPausedRef.current = false;
     chunkIndexRef.current = 0;
-    setSpeaking(false);
-    setPaused(false);
+    setBrowserSpeaking(false);
+    setBrowserPaused(false);
     setChunkIndex(0);
+
+    try {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      }
+      setStudioPlaying(false);
+      setStudioProgress(0);
+    } catch {}
+
     try {
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
       }
-    } catch {
-      // ignore
-    }
+    } catch {}
   }, []);
 
   useEffect(() => {
-    stopSpeech();
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
-      setStudioPlaying(false);
-      setStudioProgress(0);
-    }
-  }, [entregaNum, stopSpeech]);
+    stopAll();
+    setNaturalError("");
+  }, [entregaNum, stopAll]);
 
   useEffect(() => {
-    return () => {
-      stopSpeech();
-    };
-  }, [stopSpeech]);
+    return () => stopAll();
+  }, [stopAll]);
 
-  const speakChunkAt = useCallback(
+  // Reproducción de voz natural vía /api/narrate
+  const playNaturalSegment = useCallback(
+    async (segIndex: number) => {
+      const el = audioRef.current;
+      if (!el || !naturalPlayingRef.current) return;
+
+      setNaturalLoading(true);
+      setNaturalError("");
+      naturalSegRef.current = segIndex;
+      setNaturalSeg(segIndex);
+
+      try {
+        const qs = new URLSearchParams({
+          entrega: String(entregaNum),
+          seg: String(segIndex),
+          profile: voiceProfile,
+          rate: String(rateRef.current),
+        });
+        const endpoint = `/api/narrate?${qs.toString()}`;
+        const res = await fetch(endpoint);
+
+        if (!res.ok) {
+          // Si el servicio de voz natural no responde en este entorno, pasa automáticamente a voz del navegador
+          setEngineMode("navegador");
+          setNaturalPlaying(false);
+          naturalPlayingRef.current = false;
+          setNaturalLoading(false);
+          return;
+        }
+
+        const totalHdr = Number(res.headers.get("X-Total-Segments") || "0");
+        if (totalHdr > 0) setNaturalTotalSegs(totalHdr);
+
+        const blob = await res.blob();
+        const objectUrl = URL.createObjectURL(blob);
+
+        el.onended = () => {
+          URL.revokeObjectURL(objectUrl);
+          if (!naturalPlayingRef.current) return;
+          const next = naturalSegRef.current + 1;
+          const limit = totalHdr > 0 ? totalHdr : naturalTotalSegs;
+          if (next < limit) {
+            playNaturalSegment(next);
+          } else {
+            stopAll();
+          }
+        };
+
+        el.onerror = () => {
+          URL.revokeObjectURL(objectUrl);
+          if (naturalPlayingRef.current) {
+            const next = naturalSegRef.current + 1;
+            const limit = totalHdr > 0 ? totalHdr : naturalTotalSegs;
+            if (next < limit) playNaturalSegment(next);
+            else stopAll();
+          }
+        };
+
+        el.src = objectUrl;
+        el.playbackRate = 1.0; // rate ya aplicado en síntesis natural
+        setNaturalLoading(false);
+        await el.play();
+      } catch {
+        setEngineMode("navegador");
+        setNaturalPlaying(false);
+        naturalPlayingRef.current = false;
+        setNaturalLoading(false);
+      }
+    },
+    [entregaNum, voiceProfile, naturalTotalSegs, stopAll]
+  );
+
+  const handleToggleNatural = () => {
+    const el = audioRef.current;
+    if (!el) return;
+
+    if (!naturalPlaying) {
+      naturalPlayingRef.current = true;
+      setNaturalPlaying(true);
+      if (el.src && el.paused && naturalSegRef.current > 0 && el.currentTime > 0) {
+        el.play().catch(() => {});
+      } else {
+        playNaturalSegment(naturalSegRef.current || 0);
+      }
+    } else {
+      naturalPlayingRef.current = false;
+      setNaturalPlaying(false);
+      setNaturalLoading(false);
+      el.pause();
+    }
+  };
+
+  // Respaldo de voz del navegador (solo cuando engineMode === "navegador")
+  const speakBrowserChunk = useCallback(
     (idx: number) => {
       if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
       const list = chunksRef.current;
-      if (!speakingRef.current || idx >= list.length) {
-        stopSpeech();
+      if (!browserSpeakingRef.current || idx >= list.length) {
+        stopAll();
         return;
       }
-
       chunkIndexRef.current = idx;
       setChunkIndex(idx);
 
@@ -346,96 +429,62 @@ export default function AudioNarrator({
           : list[idx];
 
       const utter = new SpeechSynthesisUtterance(textToRead);
-      const chosenVoice =
-        voices.find((v) => v.voiceURI === selectedVoiceUri) || voices[0];
+      const chosenVoice = voices.find((v) => v.voiceURI === selectedVoiceUri) || voices[0];
       if (chosenVoice) {
         utter.voice = chosenVoice;
         utter.lang = chosenVoice.lang || "es-419";
       } else {
         utter.lang = "es-419";
       }
-
-      utter.pitch = profileConfig.pitch;
-      utter.rate = Math.max(0.75, Math.min(1.25, rateRef.current + profileConfig.rateAdjust));
+      utter.pitch = voiceProfile === "relato_pausado" ? 0.92 : voiceProfile === "cronista_firme" ? 0.96 : 0.94;
+      utter.rate = rateRef.current;
 
       utter.onend = () => {
-        if (!speakingRef.current) return;
+        if (!browserSpeakingRef.current) return;
         const nextIdx = chunkIndexRef.current + 1;
-        if (nextIdx < chunksRef.current.length) {
-          speakChunkAt(nextIdx);
-        } else {
-          stopSpeech();
-        }
+        if (nextIdx < chunksRef.current.length) speakBrowserChunk(nextIdx);
+        else stopAll();
       };
-
       utter.onerror = (ev) => {
         if (ev.error === "interrupted" || ev.error === "canceled") return;
         const nextIdx = chunkIndexRef.current + 1;
-        if (speakingRef.current && nextIdx < chunksRef.current.length) {
-          speakChunkAt(nextIdx);
-        } else {
-          stopSpeech();
-        }
+        if (browserSpeakingRef.current && nextIdx < chunksRef.current.length) speakBrowserChunk(nextIdx);
+        else stopAll();
       };
 
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utter);
     },
-    [chapterLabel, title, voices, selectedVoiceUri, profileConfig, stopSpeech]
+    [chapterLabel, title, voices, selectedVoiceUri, voiceProfile, stopAll]
   );
 
-  const handlePlayOrPauseSpeech = () => {
-    if (!ttsSupported || chunks.length === 0) return;
-
-    if (!speaking) {
-      speakingRef.current = true;
-      pausedRef.current = false;
-      setSpeaking(true);
-      setPaused(false);
-      speakChunkAt(chunkIndexRef.current || 0);
-      return;
-    }
-
-    if (speaking && !paused) {
-      pausedRef.current = true;
-      setPaused(true);
+  const handleToggleBrowserSpeech = () => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    if (!browserSpeaking) {
+      browserSpeakingRef.current = true;
+      browserPausedRef.current = false;
+      setBrowserSpeaking(true);
+      setBrowserPaused(false);
+      speakBrowserChunk(chunkIndexRef.current || 0);
+    } else if (!browserPaused) {
+      browserPausedRef.current = true;
+      setBrowserPaused(true);
       try {
         window.speechSynthesis.pause();
-      } catch {
-        // ignore
-      }
-      return;
-    }
-
-    if (speaking && paused) {
-      pausedRef.current = false;
-      setPaused(false);
+      } catch {}
+    } else {
+      browserPausedRef.current = false;
+      setBrowserPaused(false);
       try {
         window.speechSynthesis.resume();
         setTimeout(() => {
-          if (speakingRef.current && !pausedRef.current && !window.speechSynthesis.speaking) {
-            speakChunkAt(chunkIndexRef.current);
+          if (browserSpeakingRef.current && !browserPausedRef.current && !window.speechSynthesis.speaking) {
+            speakBrowserChunk(chunkIndexRef.current);
           }
         }, 120);
       } catch {
-        speakChunkAt(chunkIndexRef.current);
+        speakBrowserChunk(chunkIndexRef.current);
       }
-    }
-  };
-
-  const handleVoiceChange = (uri: string) => {
-    setSelectedVoiceUri(uri);
-    try {
-      localStorage.setItem("baudilio_male_voice_uri", uri);
-    } catch {
-      // ignore
-    }
-    if (speaking) {
-      const idx = chunkIndexRef.current;
-      window.speechSynthesis.cancel();
-      setTimeout(() => {
-        if (speakingRef.current) speakChunkAt(idx);
-      }, 80);
     }
   };
 
@@ -457,13 +506,14 @@ export default function AudioNarrator({
     }
   };
 
-  if (!hasStudioAudio && !ttsSupported) {
-    return null;
-  }
+  const naturalPct =
+    naturalTotalSegs > 0
+      ? Math.min(100, Math.round(((naturalSeg + (naturalPlaying ? 1 : 0)) / naturalTotalSegs) * 100))
+      : 0;
 
-  const speechPct =
+  const browserPct =
     chunks.length > 0
-      ? Math.min(100, Math.round(((chunkIndex + (speaking ? 1 : 0)) / chunks.length) * 100))
+      ? Math.min(100, Math.round(((chunkIndex + (browserSpeaking ? 1 : 0)) / chunks.length) * 100))
       : 0;
 
   return (
@@ -478,18 +528,33 @@ export default function AudioNarrator({
           </span>
           <div>
             <p className={`text-xs uppercase tracking-wider font-semibold ${accentClass}`}>
-              {hasStudioAudio ? "Audiolibro de la entrega" : "Escuchar en voz alta"}
+              {hasStudioAudio
+                ? "Audiolibro de la entrega"
+                : engineMode === "natural"
+                ? "Narración con voz natural"
+                : "Voz del navegador (respaldo)"}
             </p>
             <p className={`text-xs ${mutedClass}`}>
-              {hasStudioAudio
-                ? "Narración masculina latinoamericana"
-                : profileConfig.label}
+              {hasStudioAudio ? "Narración masculina latinoamericana" : profileLabel}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1 text-xs">
-          <span className={`mr-1 hidden sm:inline ${mutedClass}`}>Velocidad:</span>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {!hasStudioAudio && (
+            <button
+              type="button"
+              onClick={() => {
+                stopAll();
+                setEngineMode((prev) => (prev === "natural" ? "navegador" : "natural"));
+              }}
+              className={`px-2.5 py-1 rounded-lg font-medium transition ${pillClass}`}
+              title="Cambiar entre voz natural y voz del navegador"
+            >
+              {engineMode === "natural" ? "Usar voz del navegador" : "Volver a voz natural"}
+            </button>
+          )}
+
           {[
             { label: "0.9x", val: 0.9 },
             { label: "1.0x", val: 0.96 },
@@ -502,7 +567,11 @@ export default function AudioNarrator({
                 type="button"
                 onClick={() => {
                   setRate(opt.val);
-                  if (audioRef.current) audioRef.current.playbackRate = opt.val;
+                  if (hasStudioAudio && audioRef.current) {
+                    audioRef.current.playbackRate = opt.val;
+                  } else if (engineMode === "natural" && naturalPlaying) {
+                    playNaturalSegment(naturalSegRef.current);
+                  }
                 }}
                 className={`px-2 py-1 rounded-lg font-medium transition ${
                   active ? "bg-[#8C4A27] text-white" : pillClass
@@ -558,37 +627,38 @@ export default function AudioNarrator({
             </span>
           </div>
         </div>
-      ) : (
+      ) : engineMode === "natural" ? (
         <div className="space-y-3">
+          <audio ref={audioRef} preload="none" />
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={handlePlayOrPauseSpeech}
+              onClick={handleToggleNatural}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-[#8C4A27] text-white hover:bg-[#733B1E] transition"
             >
-              {speaking && !paused ? (
+              {naturalLoading ? (
+                <>
+                  <Volume2 className="w-4 h-4 animate-pulse" />
+                  <span>Preparando voz natural...</span>
+                </>
+              ) : naturalPlaying ? (
                 <>
                   <Pause className="w-4 h-4" />
-                  <span>Pausar voz</span>
-                </>
-              ) : speaking && paused ? (
-                <>
-                  <Play className="w-4 h-4" />
-                  <span>Continuar</span>
+                  <span>Pausar voz natural</span>
                 </>
               ) : (
                 <>
                   <Volume2 className="w-4 h-4" />
-                  <span>Escuchar entrega</span>
+                  <span>Escuchar con voz natural</span>
                 </>
               )}
             </button>
 
-            {speaking && (
+            {(naturalPlaying || naturalSeg > 0) && (
               <>
                 <button
                   type="button"
-                  onClick={stopSpeech}
+                  onClick={stopAll}
                   className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition ${pillClass}`}
                 >
                   <Square className="w-3.5 h-3.5" />
@@ -597,12 +667,10 @@ export default function AudioNarrator({
                 <button
                   type="button"
                   onClick={() => {
-                    stopSpeech();
-                    setTimeout(() => {
-                      speakingRef.current = true;
-                      setSpeaking(true);
-                      speakChunkAt(0);
-                    }, 80);
+                    stopAll();
+                    naturalPlayingRef.current = true;
+                    setNaturalPlaying(true);
+                    playNaturalSegment(0);
                   }}
                   className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition ${pillClass}`}
                   title="Reiniciar desde el principio"
@@ -611,12 +679,66 @@ export default function AudioNarrator({
                 </button>
               </>
             )}
+          </div>
+
+          {(naturalPlaying || naturalLoading) && (
+            <div className="space-y-1">
+              <div className="h-1.5 rounded-full bg-black/10 overflow-hidden">
+                <div
+                  className="h-full bg-[#8C4A27] transition-all duration-300"
+                  style={{ width: `${naturalPct}%` }}
+                />
+              </div>
+              <p className={`text-[11px] ${mutedClass}`}>
+                Voz natural · Parte {naturalSeg + 1} de {naturalTotalSegs} ({naturalPct}%)
+              </p>
+            </div>
+          )}
+
+          {naturalError && <p className="text-xs text-red-700">{naturalError}</p>}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleToggleBrowserSpeech}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-[#8C4A27] text-white hover:bg-[#733B1E] transition"
+            >
+              {browserSpeaking && !browserPaused ? (
+                <>
+                  <Pause className="w-4 h-4" />
+                  <span>Pausar</span>
+                </>
+              ) : browserSpeaking && browserPaused ? (
+                <>
+                  <Play className="w-4 h-4" />
+                  <span>Continuar</span>
+                </>
+              ) : (
+                <>
+                  <Volume2 className="w-4 h-4" />
+                  <span>Escuchar (voz del navegador)</span>
+                </>
+              )}
+            </button>
+
+            {browserSpeaking && (
+              <button
+                type="button"
+                onClick={stopAll}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition ${pillClass}`}
+              >
+                <Square className="w-3.5 h-3.5" />
+                <span>Detener</span>
+              </button>
+            )}
 
             {voices.length > 1 && (
               <select
-                aria-label="Seleccionar voz masculina latinoamericana"
+                aria-label="Seleccionar voz del navegador"
                 value={selectedVoiceUri}
-                onChange={(e) => handleVoiceChange(e.target.value)}
+                onChange={(e) => setSelectedVoiceUri(e.target.value)}
                 className={`ml-auto max-w-full sm:max-w-[230px] px-2.5 py-1.5 rounded-xl text-xs border border-current/15 bg-transparent focus:outline-none ${mutedClass}`}
               >
                 {voices.map((v) => (
@@ -628,16 +750,16 @@ export default function AudioNarrator({
             )}
           </div>
 
-          {speaking && (
+          {browserSpeaking && (
             <div className="space-y-1">
               <div className="h-1.5 rounded-full bg-black/10 overflow-hidden">
                 <div
                   className="h-full bg-[#8C4A27] transition-all duration-300"
-                  style={{ width: `${speechPct}%` }}
+                  style={{ width: `${browserPct}%` }}
                 />
               </div>
               <p className={`text-[11px] ${mutedClass}`}>
-                Narrando tramo {chunkIndex + 1} de {chunks.length} ({speechPct}%)
+                Voz del navegador · Tramo {chunkIndex + 1} de {chunks.length} ({browserPct}%)
               </p>
             </div>
           )}
