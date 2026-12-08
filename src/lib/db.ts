@@ -96,6 +96,7 @@ export async function ensureDatabaseReady(): Promise<void> {
 
     // Migraciones seguras si existía v1
     await sql`ALTER TABLE visits ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE chapters ADD COLUMN IF NOT EXISTS audio_url TEXT NOT NULL DEFAULT ''`;
 
     await sql`CREATE INDEX IF NOT EXISTS idx_visits_created_at ON visits(created_at DESC)`;
     await sql`CREATE INDEX IF NOT EXISTS idx_visits_entrega_num ON visits(entrega_num)`;
@@ -160,6 +161,8 @@ export async function ensureDatabaseReady(): Promise<void> {
     // Migraciones seguras en settings si existía v1
     await sql`ALTER TABLE settings ADD COLUMN IF NOT EXISTS whatsapp_group_url TEXT NOT NULL DEFAULT ''`;
     await sql`ALTER TABLE settings ADD COLUMN IF NOT EXISTS ga4_id TEXT NOT NULL DEFAULT ''`;
+    await sql`ALTER TABLE settings ADD COLUMN IF NOT EXISTS tts_voice_profile TEXT NOT NULL DEFAULT 'serena_latino'`;
+    await sql`ALTER TABLE settings ADD COLUMN IF NOT EXISTS tts_rate REAL NOT NULL DEFAULT 0.96`;
 
     const defaultPin = (process.env.ADMIN_PIN || DEFAULT_SETTINGS.admin_pin || "1962").trim();
     await sql`
@@ -197,13 +200,13 @@ export async function ensureDatabaseReady(): Promise<void> {
           INSERT INTO chapters (
             entrega_num, book_num, book_title, title, chapter_label, subtitle,
             publish_date, status, epigraph, intro_note, body, quote, question,
-            next_teaser, reading_minutes
+            next_teaser, reading_minutes, audio_url
           )
           VALUES (
             ${ch.entrega_num}, ${ch.book_num}, ${ch.book_title}, ${ch.title},
             ${ch.chapter_label}, ${ch.subtitle}, ${ch.publish_date}, ${ch.status},
             ${ch.epigraph}, ${ch.intro_note}, ${ch.body}, ${ch.quote},
-            ${ch.question}, ${ch.next_teaser}, ${ch.reading_minutes}
+            ${ch.question}, ${ch.next_teaser}, ${ch.reading_minutes}, ${ch.audio_url || ""}
           )
           ON CONFLICT (entrega_num) DO NOTHING
         `;
@@ -237,6 +240,7 @@ function mapChapterRow(row: Record<string, unknown>, includeDraftBody: boolean):
     question: String(row.question ?? ""),
     next_teaser: String(row.next_teaser ?? ""),
     reading_minutes: Number(row.reading_minutes ?? 6),
+    audio_url: String(row.audio_url ?? ""),
   };
 }
 
@@ -283,14 +287,14 @@ export async function upsertChapter(ch: Chapter): Promise<Chapter> {
     INSERT INTO chapters (
       entrega_num, book_num, book_title, title, chapter_label, subtitle,
       publish_date, status, epigraph, intro_note, body, quote, question,
-      next_teaser, reading_minutes, updated_at
+      next_teaser, reading_minutes, audio_url, updated_at
     )
     VALUES (
       ${ch.entrega_num}, ${ch.book_num || 1}, ${ch.book_title || "Baudilio"},
       ${ch.title}, ${ch.chapter_label || ""}, ${ch.subtitle || ""},
       ${ch.publish_date || ""}, ${status}, ${ch.epigraph || ""},
       ${ch.intro_note || ""}, ${ch.body || ""}, ${ch.quote || ""},
-      ${ch.question || ""}, ${ch.next_teaser || ""}, ${readingMinutes}, NOW()
+      ${ch.question || ""}, ${ch.next_teaser || ""}, ${readingMinutes}, ${ch.audio_url || ""}, NOW()
     )
     ON CONFLICT (entrega_num) DO UPDATE SET
       book_num = EXCLUDED.book_num,
@@ -307,6 +311,7 @@ export async function upsertChapter(ch: Chapter): Promise<Chapter> {
       question = EXCLUDED.question,
       next_teaser = EXCLUDED.next_teaser,
       reading_minutes = EXCLUDED.reading_minutes,
+      audio_url = EXCLUDED.audio_url,
       updated_at = NOW()
     RETURNING *
   `;
@@ -353,6 +358,11 @@ export async function getSettings(includePin = false): Promise<SiteSettings> {
     whatsapp_number: String(r.whatsapp_number ?? ""),
     whatsapp_group_url: String(r.whatsapp_group_url ?? ""),
     ga4_id: String(r.ga4_id ?? ""),
+    tts_voice_profile:
+      r.tts_voice_profile === "relato_pausado" || r.tts_voice_profile === "cronista_firme"
+        ? r.tts_voice_profile
+        : "serena_latino",
+    tts_rate: Number(r.tts_rate ?? 0.96) || 0.96,
     store_enabled: Boolean(r.store_enabled ?? true),
     store_title: String(r.store_title ?? DEFAULT_SETTINGS.store_title),
     store_description: String(r.store_description ?? DEFAULT_SETTINGS.store_description),
@@ -385,6 +395,8 @@ export async function updateSettings(data: Partial<SiteSettings>): Promise<SiteS
       whatsapp_number = ${merged.whatsapp_number},
       whatsapp_group_url = ${merged.whatsapp_group_url || ""},
       ga4_id = ${(merged.ga4_id || "").trim()},
+      tts_voice_profile = ${merged.tts_voice_profile || "serena_latino"},
+      tts_rate = ${Number(merged.tts_rate) || 0.96},
       store_enabled = ${merged.store_enabled},
       store_title = ${merged.store_title},
       store_description = ${merged.store_description},

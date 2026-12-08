@@ -15,6 +15,8 @@ export const DEFAULT_SETTINGS: SiteSettings = {
   store_price: "US$4.99",
   promo_enabled: false,
   promo_text: "Estreno de temporada: una entrega nueva cada martes a las 8:00 a.m.",
+  tts_voice_profile: "serena_latino",
+  tts_rate: 0.96,
   admin_pin: "1962",
 };
 

@@ -355,6 +355,7 @@ export default function AdminDashboard() {
       question: "",
       next_teaser: "",
       reading_minutes: 8,
+      audio_url: "",
     });
   };
 
@@ -1398,6 +1399,22 @@ export default function AdminDashboard() {
                     </div>
                   </div>
 
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">
+                      URL de audio narrado opcional (.mp3 / .ogg — si se deja vacío usa voz natural del navegador)
+                    </label>
+                    <input
+                      type="url"
+                      placeholder="https://.../entrega-1-voz-latina.mp3"
+                      value={editingChapter.audio_url || ""}
+                      onChange={(e) =>
+                        setEditingChapter({ ...editingChapter, audio_url: e.target.value })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm font-mono"
+                    />
+                  </div>
+
+
                   <div className="flex justify-end gap-2 pt-2">
                     <button
                       type="button"
@@ -1896,6 +1913,49 @@ export default function AdminDashboard() {
                   className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
                 />
               </div>
+
+              <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#E6DDD0] space-y-3">
+                <p className="text-xs font-semibold">
+                  Narración con voz masculina latinoamericana
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-[#6B5F52] mb-1">Estilo de voz</label>
+                    <select
+                      value={settings.tts_voice_profile || "serena_latino"}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          tts_voice_profile: e.target.value as
+                            | "serena_latino"
+                            | "relato_pausado"
+                            | "cronista_firme",
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
+                    >
+                      <option value="serena_latino">Voz masculina latinoamericana (Natural)</option>
+                      <option value="relato_pausado">Voz masculina serena (Ritmo pausado)</option>
+                      <option value="cronista_firme">Voz masculina de cronista (Ritmo firme)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#6B5F52] mb-1">Velocidad base</label>
+                    <select
+                      value={String(settings.tts_rate ?? 0.96)}
+                      onChange={(e) =>
+                        setSettings({ ...settings, tts_rate: Number(e.target.value) })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
+                    >
+                      <option value="0.9">0.90x · Pausada y clara</option>
+                      <option value="0.96">0.96x · Natural (recomendada)</option>
+                      <option value="1.06">1.06x · Ágil</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
 
               <div className="max-w-xs">
                 <label className="block text-xs font-semibold mb-1">

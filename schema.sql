@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS chapters (
   question TEXT NOT NULL DEFAULT '',
   next_teaser TEXT NOT NULL DEFAULT '',
   reading_minutes INTEGER NOT NULL DEFAULT 6,
+  audio_url TEXT NOT NULL DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -98,6 +99,8 @@ CREATE TABLE IF NOT EXISTS settings (
   store_price TEXT NOT NULL DEFAULT 'US$4.99',
   promo_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   promo_text TEXT NOT NULL DEFAULT 'Estreno de temporada: una entrega nueva cada martes a las 8:00 a.m.',
+  tts_voice_profile TEXT NOT NULL DEFAULT 'serena_latino',
+  tts_rate REAL NOT NULL DEFAULT 0.96,
   admin_pin TEXT NOT NULL DEFAULT '1962',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
