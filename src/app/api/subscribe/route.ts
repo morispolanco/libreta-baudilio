@@ -15,7 +15,7 @@ export async function POST(req: NextRequest) {
     const contact = String(body.contact || "").trim();
     const name = String(body.name || "").trim();
     const contactType = body.contact_type === "whatsapp" ? "whatsapp" : "email";
-    const sourceEntrega = body.source_entrega ? Number(body.source_entrega) : null;
+    const sourceEntrega = body.source_entrega !== null && body.source_entrega !== undefined && !Number.isNaN(Number(body.source_entrega)) ? Number(body.source_entrega) : null;
 
     if (contactType === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact)) {
       return NextResponse.json(

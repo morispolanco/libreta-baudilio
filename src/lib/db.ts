@@ -689,21 +689,22 @@ export async function getVisitsForRange(
   await ensureDatabaseReady();
   const sql = getSql();
 
+  const hasEntregaFilter = entregaNum !== null && entregaNum !== undefined && !Number.isNaN(entregaNum);
   let rows: Record<string, unknown>[];
   if (range === "today") {
-    rows = entregaNum
+    rows = hasEntregaFilter
       ? ((await sql`SELECT * FROM visits WHERE created_at >= NOW() - INTERVAL '24 hours' AND entrega_num = ${entregaNum} ORDER BY created_at DESC LIMIT 2000`) as Record<string, unknown>[])
       : ((await sql`SELECT * FROM visits WHERE created_at >= NOW() - INTERVAL '24 hours' ORDER BY created_at DESC LIMIT 2000`) as Record<string, unknown>[]);
   } else if (range === "7d") {
-    rows = entregaNum
+    rows = hasEntregaFilter
       ? ((await sql`SELECT * FROM visits WHERE created_at >= NOW() - INTERVAL '7 days' AND entrega_num = ${entregaNum} ORDER BY created_at DESC LIMIT 5000`) as Record<string, unknown>[])
       : ((await sql`SELECT * FROM visits WHERE created_at >= NOW() - INTERVAL '7 days' ORDER BY created_at DESC LIMIT 5000`) as Record<string, unknown>[]);
   } else if (range === "30d") {
-    rows = entregaNum
+    rows = hasEntregaFilter
       ? ((await sql`SELECT * FROM visits WHERE created_at >= NOW() - INTERVAL '30 days' AND entrega_num = ${entregaNum} ORDER BY created_at DESC LIMIT 10000`) as Record<string, unknown>[])
       : ((await sql`SELECT * FROM visits WHERE created_at >= NOW() - INTERVAL '30 days' ORDER BY created_at DESC LIMIT 10000`) as Record<string, unknown>[]);
   } else {
-    rows = entregaNum
+    rows = hasEntregaFilter
       ? ((await sql`SELECT * FROM visits WHERE entrega_num = ${entregaNum} ORDER BY created_at DESC LIMIT 15000`) as Record<string, unknown>[])
       : ((await sql`SELECT * FROM visits ORDER BY created_at DESC LIMIT 15000`) as Record<string, unknown>[]);
   }

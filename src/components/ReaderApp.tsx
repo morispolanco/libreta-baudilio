@@ -14,6 +14,7 @@ import {
   Copy,
   ExternalLink,
   Heart,
+  Home,
   Library,
   Lightbulb,
   Lock,
@@ -559,6 +560,14 @@ export default function ReaderApp({
       <header className={`sticky top-0 z-40 border-b backdrop-blur ${themeClasses.header}`}>
         <div className="max-w-3xl mx-auto px-4 h-14 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
+            <Link
+              href="/"
+              aria-label="Volver a la portada ilustrada"
+              title="Portada"
+              className={`p-2 rounded-lg transition hover:opacity-80 ${themeClasses.pill}`}
+            >
+              <Home className="w-4 h-4" />
+            </Link>
             <button
               onClick={() => setIndexOpen(true)}
               aria-label="Abrir índice de entregas"
@@ -1126,6 +1135,9 @@ export default function ReaderApp({
             {settings.site_title} · © {new Date().getFullYear()} {settings.author_name}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-4">
+            <Link href="/" className="hover:underline">
+              Portada
+            </Link>
             <button onClick={() => setIndexOpen(true)} className="hover:underline">
               Índice de entregas
             </button>

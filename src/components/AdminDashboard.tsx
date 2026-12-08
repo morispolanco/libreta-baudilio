@@ -468,19 +468,27 @@ export default function AdminDashboard() {
       typeof window !== "undefined"
         ? window.location.origin
         : "https://la-libreta-de-baudilio.vercel.app";
-    return `${origin}/entrega/${waEntrega}?utm_source=whatsapp&utm_medium=${encodeURIComponent(
+    const pathPart = waEntrega === 0 ? "" : `/entrega/${waEntrega}`;
+    const campaign = waEntrega === 0 ? "portada" : `entrega${waEntrega}`;
+    return `${origin}${pathPart}?utm_source=whatsapp&utm_medium=${encodeURIComponent(
       effectiveMedium
-    )}&utm_campaign=entrega${waEntrega}`;
+    )}&utm_campaign=${campaign}`;
   }, [waEntrega, effectiveMedium]);
 
   const waMessage = useMemo(() => {
+    if (waEntrega === 0) {
+      if (waStyle === "primos") {
+        return `Primos, ¿cómo están?\n\nHoy quiero compartir con ustedes *La libreta de Baudilio*: una novela por entregas que nace de nuestra tierra de oriente, de Asunción Mita, de la gente que sale de su pueblo con casi nada y de esas casas de familia donde la mesa siempre se estira para que quepa uno más.\n\n*Todos los martes a las 8:00 a.m.* saldrá una entrega nueva (la Entrega 1 ya está abierta y se lee en 4 minutos).\n\nEntren a ver la portada ilustrada y comiencen a leer aquí:\n${trackedUrl}\n\n¡Un abrazo grande a todos!`;
+      }
+      return `*La libreta de Baudilio · Novela por entregas de Moris Polanco*\n\n«Hay preguntas que llegan a la hora exacta en que a uno ya se le acabaron las ganas de mentir.»\n\nNueva entrega todos los martes a las 8:00 a.m. Descubre la portada ilustrada, la serie de 9 libros y lee gratis la Entrega 1 aquí:\n${trackedUrl}`;
+    }
     if (!selectedWaChapter) return trackedUrl;
     if (waStyle === "primos") {
       return `¡Buenos días, primos! Martes a las 8:00 a.m., hora del café y de nueva lectura.\n\nYa está disponible la *Entrega ${selectedWaChapter.entrega_num} de Baudilio*: *«${selectedWaChapter.title}»*.\n\n${selectedWaChapter.subtitle}\n\nLéanla aquí:\n${trackedUrl}\n\n¡Un abrazo grande a todos!`;
     }
     const quoteLine = selectedWaChapter.quote ? `«${selectedWaChapter.quote}»\n\n` : "";
     return `*Martes de Baudilio · Entrega ${selectedWaChapter.entrega_num} ya disponible*\n\n${quoteLine}*${selectedWaChapter.title}* (${selectedWaChapter.chapter_label})\n${selectedWaChapter.subtitle}\n\nLéela gratis aquí (${selectedWaChapter.reading_minutes} min):\n${trackedUrl}`;
-  }, [selectedWaChapter, trackedUrl, waStyle]);
+  }, [waEntrega, selectedWaChapter, trackedUrl, waStyle]);
 
   const copyText = async (text: string, label: string) => {
     try {
@@ -693,7 +701,8 @@ export default function AdminDashboard() {
                   onChange={(e) => setEntregaFilter(e.target.value)}
                   className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[#FAF7F2] border border-[#DFD4C3] text-[#3E332A]"
                 >
-                  <option value="all">Todas las entregas</option>
+                  <option value="all">Todas las páginas y entregas</option>
+                  <option value="0">Portada ilustrada (Landing)</option>
                   {chapters.map((c) => (
                     <option key={c.entrega_num} value={String(c.entrega_num)}>
                       Entrega {c.entrega_num}: {c.title.slice(0, 32)}
@@ -1037,7 +1046,7 @@ export default function AdminDashboard() {
                       {analytics.byChapter.map((row) => (
                         <tr key={row.entrega_num} className="border-b border-[#F6F1E9]">
                           <td className="py-2.5 pr-3 font-medium">
-                            #{row.entrega_num} · {row.title}
+                            {row.entrega_num === 0 ? "Portada (Landing)" : `#${row.entrega_num} · ${row.title}`}
                           </td>
                           <td className="py-2.5 px-2">{row.views}</td>
                           <td className="py-2.5 px-2">{row.uniqueVisitors}</td>
@@ -1109,7 +1118,7 @@ export default function AdminDashboard() {
                             )}
                           </td>
                           <td className="py-2 px-2 font-medium whitespace-nowrap">
-                            Entrega {v.entrega_num ?? 1}
+                            {v.entrega_num === 0 ? "Portada" : `Entrega ${v.entrega_num ?? 1}`}
                           </td>
                           <td className="py-2 px-2">{sourceLabel}</td>
                           <td className="py-2 px-2">{locationLabel}</td>
@@ -1594,7 +1603,7 @@ export default function AdminDashboard() {
                           </td>
                           <td className="py-2 px-2 font-mono">{s.contact}</td>
                           <td className="py-2 px-2">
-                            {s.source_entrega ? `Entrega ${s.source_entrega}` : "—"}
+                            {s.source_entrega === 0 ? "Portada" : s.source_entrega ? `Entrega ${s.source_entrega}` : "—"}
                           </td>
                           <td className="py-2 pl-2 text-right">
                             <button
@@ -1632,6 +1641,7 @@ export default function AdminDashboard() {
                   onChange={(e) => setWaEntrega(Number(e.target.value))}
                   className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
                 >
+                  <option value={0}>Portada ilustrada (Landing Page)</option>
                   {chapters.map((c) => (
                     <option key={c.entrega_num} value={c.entrega_num}>
                       Entrega {c.entrega_num}: {c.title}

@@ -43,6 +43,21 @@ export const metadata: Metadata = {
     type: "website",
     locale: "es_GT",
     siteName: "La libreta de Baudilio",
+    images: [
+      {
+        url: "/images/hero-corredor.jpg",
+        width: 1600,
+        height: 900,
+        alt: "El corredor de Asunción Mita al atardecer con el volcán Suchitán al fondo",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "La libreta de Baudilio · Novela por entregas",
+    description:
+      "Hay preguntas que llegan a la hora exacta en que a uno ya se le acabaron las ganas de mentir. Nueva entrega todos los martes a las 8:00 a.m.",
+    images: ["/images/hero-corredor.jpg"],
   },
 };
 

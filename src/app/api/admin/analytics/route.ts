@@ -175,7 +175,7 @@ export async function GET(req: NextRequest) {
 
     const entregaBuckets = new Map<number, typeof visits>();
     for (const v of visits) {
-      const num = v.entrega_num ?? 1;
+      const num = v.entrega_num === null || v.entrega_num === undefined ? 0 : v.entrega_num;
       if (!entregaBuckets.has(num)) entregaBuckets.set(num, []);
       entregaBuckets.get(num)!.push(v);
     }
@@ -189,7 +189,7 @@ export async function GET(req: NextRequest) {
         const compPct = Math.round((list.filter((x) => x.completed).length / list.length) * 100);
         return {
           entrega_num: num,
-          title: chapterTitleMap.get(num) || `Entrega ${num}`,
+          title: num === 0 ? "Portada ilustrada (Landing)" : chapterTitleMap.get(num) || `Entrega ${num}`,
           views: list.length,
           uniqueVisitors: uniq,
           avgDurationSec: avgDur,
