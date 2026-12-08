@@ -1,7 +1,17 @@
 import { neon } from "@neondatabase/serverless";
 import { SEED_CHAPTERS } from "@/data/seed-chapters";
 import { DEFAULT_SETTINGS } from "@/data/series-roadmap";
-import { Chapter, ChapterStatus, SiteSettings, VisitRow } from "@/types";
+import {
+  Chapter,
+  ChapterStatus,
+  CommentRow,
+  CommentStatus,
+  ReactionCounts,
+  ReactionType,
+  SiteSettings,
+  SubscriberRow,
+  VisitRow,
+} from "@/types";
 
 function getConnectionString(): string {
   return (
@@ -78,14 +88,53 @@ export async function ensureDatabaseReady(): Promise<void> {
         clicked_share BOOLEAN NOT NULL DEFAULT FALSE,
         clicked_buy BOOLEAN NOT NULL DEFAULT FALSE,
         clicked_reply BOOLEAN NOT NULL DEFAULT FALSE,
+        is_demo BOOLEAN NOT NULL DEFAULT FALSE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `;
 
+    // Migraciones seguras si existía v1
+    await sql`ALTER TABLE visits ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT FALSE`;
+
     await sql`CREATE INDEX IF NOT EXISTS idx_visits_created_at ON visits(created_at DESC)`;
     await sql`CREATE INDEX IF NOT EXISTS idx_visits_entrega_num ON visits(entrega_num)`;
     await sql`CREATE INDEX IF NOT EXISTS idx_visits_visitor_id ON visits(visitor_id)`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS comments (
+        id SERIAL PRIMARY KEY,
+        entrega_num INTEGER NOT NULL,
+        author_name TEXT NOT NULL,
+        message TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'aprobado',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS idx_comments_entrega ON comments(entrega_num, created_at DESC)`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS reactions (
+        id SERIAL PRIMARY KEY,
+        entrega_num INTEGER NOT NULL,
+        visitor_id TEXT NOT NULL,
+        reaction_type TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (entrega_num, visitor_id, reaction_type)
+      )
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS idx_reactions_entrega ON reactions(entrega_num)`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS subscribers (
+        id SERIAL PRIMARY KEY,
+        contact TEXT UNIQUE NOT NULL,
+        contact_type TEXT NOT NULL DEFAULT 'email',
+        name TEXT NOT NULL DEFAULT '',
+        source_entrega INTEGER,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `;
 
     await sql`
       CREATE TABLE IF NOT EXISTS settings (
@@ -94,8 +143,10 @@ export async function ensureDatabaseReady(): Promise<void> {
         author_name TEXT NOT NULL DEFAULT 'Moris Polanco',
         schedule_banner TEXT NOT NULL DEFAULT 'Nueva entrega todos los martes a las 8:00 a.m. · Desde el 8 de diciembre',
         whatsapp_number TEXT NOT NULL DEFAULT '',
+        whatsapp_group_url TEXT NOT NULL DEFAULT '',
+        ga4_id TEXT NOT NULL DEFAULT '',
         store_enabled BOOLEAN NOT NULL DEFAULT TRUE,
-        store_title TEXT NOT NULL DEFAULT 'Catálogo de Editorial Arjé',
+        store_title TEXT NOT NULL DEFAULT 'Edición completa y catálogo de Editorial Arjé',
         store_description TEXT NOT NULL DEFAULT 'Explora las obras de Moris Polanco y reserva la edición completa de Baudilio cuando concluya la temporada en el blog.',
         store_url TEXT NOT NULL DEFAULT 'https://payhip.com/EditorialArje',
         store_price TEXT NOT NULL DEFAULT 'US$4.99',
@@ -106,12 +157,16 @@ export async function ensureDatabaseReady(): Promise<void> {
       )
     `;
 
+    // Migraciones seguras en settings si existía v1
+    await sql`ALTER TABLE settings ADD COLUMN IF NOT EXISTS whatsapp_group_url TEXT NOT NULL DEFAULT ''`;
+    await sql`ALTER TABLE settings ADD COLUMN IF NOT EXISTS ga4_id TEXT NOT NULL DEFAULT ''`;
+
     const defaultPin = (process.env.ADMIN_PIN || DEFAULT_SETTINGS.admin_pin || "1962").trim();
     await sql`
       INSERT INTO settings (
         id, site_title, author_name, schedule_banner, whatsapp_number,
-        store_enabled, store_title, store_description, store_url, store_price,
-        promo_enabled, promo_text, admin_pin
+        whatsapp_group_url, ga4_id, store_enabled, store_title, store_description,
+        store_url, store_price, promo_enabled, promo_text, admin_pin
       )
       VALUES (
         1,
@@ -119,6 +174,8 @@ export async function ensureDatabaseReady(): Promise<void> {
         ${DEFAULT_SETTINGS.author_name},
         ${DEFAULT_SETTINGS.schedule_banner},
         ${DEFAULT_SETTINGS.whatsapp_number},
+        ${DEFAULT_SETTINGS.whatsapp_group_url},
+        ${DEFAULT_SETTINGS.ga4_id},
         ${DEFAULT_SETTINGS.store_enabled},
         ${DEFAULT_SETTINGS.store_title},
         ${DEFAULT_SETTINGS.store_description},
@@ -294,6 +351,8 @@ export async function getSettings(includePin = false): Promise<SiteSettings> {
     author_name: String(r.author_name ?? DEFAULT_SETTINGS.author_name),
     schedule_banner: String(r.schedule_banner ?? DEFAULT_SETTINGS.schedule_banner),
     whatsapp_number: String(r.whatsapp_number ?? ""),
+    whatsapp_group_url: String(r.whatsapp_group_url ?? ""),
+    ga4_id: String(r.ga4_id ?? ""),
     store_enabled: Boolean(r.store_enabled ?? true),
     store_title: String(r.store_title ?? DEFAULT_SETTINGS.store_title),
     store_description: String(r.store_description ?? DEFAULT_SETTINGS.store_description),
@@ -312,9 +371,10 @@ export async function updateSettings(data: Partial<SiteSettings>): Promise<SiteS
   const merged = {
     ...current,
     ...data,
-    admin_pin: data.admin_pin && data.admin_pin.trim().length >= 4
-      ? data.admin_pin.trim()
-      : current.admin_pin || "1962",
+    admin_pin:
+      data.admin_pin && data.admin_pin.trim().length >= 4
+        ? data.admin_pin.trim()
+        : current.admin_pin || "1962",
   };
   const sql = getSql();
   await sql`
@@ -323,6 +383,8 @@ export async function updateSettings(data: Partial<SiteSettings>): Promise<SiteS
       author_name = ${merged.author_name},
       schedule_banner = ${merged.schedule_banner},
       whatsapp_number = ${merged.whatsapp_number},
+      whatsapp_group_url = ${merged.whatsapp_group_url || ""},
+      ga4_id = ${(merged.ga4_id || "").trim()},
       store_enabled = ${merged.store_enabled},
       store_title = ${merged.store_title},
       store_description = ${merged.store_description},
@@ -336,6 +398,228 @@ export async function updateSettings(data: Partial<SiteSettings>): Promise<SiteS
   `;
   return getSettings(false);
 }
+
+// ==================== COMENTARIOS Y REACCIONES ====================
+
+export async function getPublicEngagement(
+  entregaNum: number,
+  visitorId?: string
+): Promise<{
+  comments: CommentRow[];
+  reactions: ReactionCounts;
+  myReactions: ReactionType[];
+}> {
+  if (!hasDatabase()) {
+    return {
+      comments: [],
+      reactions: { me_llego: 0, buen_consejo: 0, esperando_martes: 0 },
+      myReactions: [],
+    };
+  }
+  await ensureDatabaseReady();
+  const sql = getSql();
+
+  const [commentRows, reactionRows, mineRows] = await Promise.all([
+    sql`
+      SELECT id, entrega_num, author_name, message, status, created_at
+      FROM comments
+      WHERE entrega_num = ${entregaNum} AND status = 'aprobado'
+      ORDER BY created_at DESC
+      LIMIT 60
+    `,
+    sql`
+      SELECT reaction_type, COUNT(*)::int AS count
+      FROM reactions
+      WHERE entrega_num = ${entregaNum}
+      GROUP BY reaction_type
+    `,
+    visitorId
+      ? sql`
+          SELECT reaction_type
+          FROM reactions
+          WHERE entrega_num = ${entregaNum} AND visitor_id = ${visitorId}
+        `
+      : Promise.resolve([]),
+  ]);
+
+  const counts: ReactionCounts = {
+    me_llego: 0,
+    buen_consejo: 0,
+    esperando_martes: 0,
+  };
+  for (const r of reactionRows as Record<string, unknown>[]) {
+    const t = String(r.reaction_type) as ReactionType;
+    if (t in counts) counts[t] = Number(r.count || 0);
+  }
+
+  const myReactions = (mineRows as Record<string, unknown>[])
+    .map((r) => String(r.reaction_type) as ReactionType)
+    .filter((t) => t === "me_llego" || t === "buen_consejo" || t === "esperando_martes");
+
+  const comments: CommentRow[] = (commentRows as Record<string, unknown>[]).map((r) => ({
+    id: Number(r.id),
+    entrega_num: Number(r.entrega_num),
+    author_name: String(r.author_name),
+    message: String(r.message),
+    status: r.status === "oculto" ? "oculto" : "aprobado",
+    created_at: new Date(String(r.created_at)).toISOString(),
+  }));
+
+  return { comments, reactions: counts, myReactions };
+}
+
+export async function addComment(
+  entregaNum: number,
+  authorName: string,
+  message: string
+): Promise<CommentRow> {
+  await ensureDatabaseReady();
+  const sql = getSql();
+  const rows = await sql`
+    INSERT INTO comments (entrega_num, author_name, message, status)
+    VALUES (${entregaNum}, ${authorName.trim().slice(0, 80)}, ${message.trim().slice(0, 1000)}, 'aprobado')
+    RETURNING *
+  `;
+  const r = rows[0] as Record<string, unknown>;
+  return {
+    id: Number(r.id),
+    entrega_num: Number(r.entrega_num),
+    author_name: String(r.author_name),
+    message: String(r.message),
+    status: "aprobado",
+    created_at: new Date(String(r.created_at)).toISOString(),
+  };
+}
+
+export async function toggleReaction(
+  entregaNum: number,
+  visitorId: string,
+  reactionType: ReactionType
+): Promise<{ active: boolean; reactions: ReactionCounts; myReactions: ReactionType[] }> {
+  await ensureDatabaseReady();
+  const sql = getSql();
+  const existing = await sql`
+    SELECT id FROM reactions
+    WHERE entrega_num = ${entregaNum}
+      AND visitor_id = ${visitorId}
+      AND reaction_type = ${reactionType}
+    LIMIT 1
+  `;
+
+  let active = true;
+  if (existing.length > 0) {
+    await sql`DELETE FROM reactions WHERE id = ${Number(existing[0].id)}`;
+    active = false;
+  } else {
+    await sql`
+      INSERT INTO reactions (entrega_num, visitor_id, reaction_type)
+      VALUES (${entregaNum}, ${visitorId}, ${reactionType})
+      ON CONFLICT DO NOTHING
+    `;
+    active = true;
+  }
+
+  const state = await getPublicEngagement(entregaNum, visitorId);
+  return { active, reactions: state.reactions, myReactions: state.myReactions };
+}
+
+export async function getAllCommentsAdmin(): Promise<CommentRow[]> {
+  if (!hasDatabase()) return [];
+  await ensureDatabaseReady();
+  const sql = getSql();
+  const rows = await sql`SELECT * FROM comments ORDER BY created_at DESC LIMIT 300`;
+  return (rows as Record<string, unknown>[]).map((r) => ({
+    id: Number(r.id),
+    entrega_num: Number(r.entrega_num),
+    author_name: String(r.author_name),
+    message: String(r.message),
+    status: r.status === "oculto" ? "oculto" : "aprobado",
+    created_at: new Date(String(r.created_at)).toISOString(),
+  }));
+}
+
+export async function updateCommentStatus(id: number, status: CommentStatus): Promise<void> {
+  await ensureDatabaseReady();
+  const sql = getSql();
+  await sql`UPDATE comments SET status = ${status} WHERE id = ${id}`;
+}
+
+export async function deleteComment(id: number): Promise<void> {
+  await ensureDatabaseReady();
+  const sql = getSql();
+  await sql`DELETE FROM comments WHERE id = ${id}`;
+}
+
+// ==================== SUSCRIPTORES ====================
+
+export async function addSubscriber(
+  contact: string,
+  contactType: "email" | "whatsapp",
+  name: string,
+  sourceEntrega: number | null
+): Promise<{ alreadyExists: boolean }> {
+  await ensureDatabaseReady();
+  const sql = getSql();
+  const cleanContact = contact.trim().toLowerCase().slice(0, 120);
+  const existing = await sql`SELECT id FROM subscribers WHERE contact = ${cleanContact} LIMIT 1`;
+  if (existing.length > 0) {
+    return { alreadyExists: true };
+  }
+  await sql`
+    INSERT INTO subscribers (contact, contact_type, name, source_entrega)
+    VALUES (${cleanContact}, ${contactType}, ${name.trim().slice(0, 80)}, ${sourceEntrega})
+    ON CONFLICT (contact) DO NOTHING
+  `;
+  return { alreadyExists: false };
+}
+
+export async function getAllSubscribersAdmin(): Promise<SubscriberRow[]> {
+  if (!hasDatabase()) return [];
+  await ensureDatabaseReady();
+  const sql = getSql();
+  const rows = await sql`SELECT * FROM subscribers ORDER BY created_at DESC LIMIT 1000`;
+  return (rows as Record<string, unknown>[]).map((r) => ({
+    id: Number(r.id),
+    contact: String(r.contact),
+    contact_type: r.contact_type === "whatsapp" ? "whatsapp" : "email",
+    name: String(r.name ?? ""),
+    source_entrega:
+      r.source_entrega !== null && r.source_entrega !== undefined
+        ? Number(r.source_entrega)
+        : null,
+    created_at: new Date(String(r.created_at)).toISOString(),
+  }));
+}
+
+export async function deleteSubscriber(id: number): Promise<void> {
+  await ensureDatabaseReady();
+  const sql = getSql();
+  await sql`DELETE FROM subscribers WHERE id = ${id}`;
+}
+
+export async function getEngagementSummaryCounts(): Promise<{
+  totalComments: number;
+  totalReactions: number;
+  totalSubscribers: number;
+}> {
+  if (!hasDatabase()) {
+    return { totalComments: 0, totalReactions: 0, totalSubscribers: 0 };
+  }
+  await ensureDatabaseReady();
+  const sql = getSql();
+  const [cRows, rRows, sRows] = await Promise.all([
+    sql`SELECT COUNT(*)::int AS count FROM comments`,
+    sql`SELECT COUNT(*)::int AS count FROM reactions`,
+    sql`SELECT COUNT(*)::int AS count FROM subscribers`,
+  ]);
+  return {
+    totalComments: Number(cRows[0]?.count ?? 0),
+    totalReactions: Number(rRows[0]?.count ?? 0),
+    totalSubscribers: Number(sRows[0]?.count ?? 0),
+  };
+}
+
+// ==================== ANALÍTICA Y DATOS DE PRUEBA ====================
 
 export interface TrackPayload {
   session_id: string;
@@ -374,7 +658,7 @@ export async function recordVisit(payload: TrackPayload): Promise<void> {
       utm_source, utm_medium, utm_campaign, referrer,
       country, city, timezone, device, os, browser,
       duration_sec, max_scroll, completed,
-      clicked_share, clicked_buy, clicked_reply,
+      clicked_share, clicked_buy, clicked_reply, is_demo,
       created_at, last_seen_at
     )
     VALUES (
@@ -382,7 +666,7 @@ export async function recordVisit(payload: TrackPayload): Promise<void> {
       ${payload.utm_source}, ${payload.utm_medium}, ${payload.utm_campaign}, ${payload.referrer},
       ${payload.country}, ${payload.city}, ${payload.timezone}, ${payload.device}, ${payload.os}, ${payload.browser},
       ${duration}, ${scroll}, ${completed},
-      ${payload.clicked_share}, ${payload.clicked_buy}, ${payload.clicked_reply},
+      ${payload.clicked_share}, ${payload.clicked_buy}, ${payload.clicked_reply}, FALSE,
       NOW(), NOW()
     )
     ON CONFLICT (session_id) DO UPDATE SET
@@ -446,14 +730,77 @@ export async function getVisitsForRange(
     clicked_share: Boolean(r.clicked_share),
     clicked_buy: Boolean(r.clicked_buy),
     clicked_reply: Boolean(r.clicked_reply),
+    is_demo: Boolean(r.is_demo),
     created_at: new Date(String(r.created_at)).toISOString(),
     last_seen_at: new Date(String(r.last_seen_at)).toISOString(),
   }));
 }
 
-export async function clearAllVisits(): Promise<void> {
+export async function seedDemoVisits(): Promise<number> {
+  if (!hasDatabase()) return 0;
+  await ensureDatabaseReady();
+  const sql = getSql();
+
+  // Limpia demos previos para no duplicar
+  await sql`DELETE FROM visits WHERE is_demo = TRUE`;
+
+  const samples = [
+    { daysAgo: 0, src: "whatsapp", med: "primos", camp: "entrega1", city: "Asunción Mita", country: "GT", dev: "Móvil", os: "Android", dur: 295, scroll: 100, share: true, buy: false, reply: true },
+    { daysAgo: 0, src: "whatsapp", med: "primos", camp: "entrega1", city: "Ciudad de Guatemala", country: "GT", dev: "Móvil", os: "iOS", dur: 340, scroll: 96, share: true, buy: true, reply: false },
+    { daysAgo: 0, src: "whatsapp", med: "primos", camp: "entrega1", city: "Jutiapa", country: "GT", dev: "Móvil", os: "Android", dur: 210, scroll: 88, share: false, buy: false, reply: true },
+    { daysAgo: 0, src: "whatsapp", med: "primos", camp: "entrega1", city: "Los Ángeles", country: "US", dev: "Móvil", os: "iOS", dur: 410, scroll: 100, share: true, buy: true, reply: true },
+    { daysAgo: 0, src: "whatsapp", med: "estado", camp: "entrega1", city: "Antigua Guatemala", country: "GT", dev: "Móvil", os: "Android", dur: 180, scroll: 72, share: false, buy: false, reply: false },
+    { daysAgo: 0, src: "whatsapp", med: "amigos", camp: "entrega1", city: "Ciudad de Guatemala", country: "GT", dev: "Escritorio", os: "Windows", dur: 315, scroll: 94, share: false, buy: true, reply: false },
+    { daysAgo: 0, src: "whatsapp", med: "exalumnos", camp: "entrega1", city: "Ciudad de Guatemala", country: "GT", dev: "Escritorio", os: "macOS", dur: 265, scroll: 90, share: true, buy: false, reply: false },
+    { daysAgo: 1, src: "whatsapp", med: "primos", camp: "entrega1", city: "Asunción Mita", country: "GT", dev: "Móvil", os: "Android", dur: 245, scroll: 92, share: false, buy: false, reply: false },
+    { daysAgo: 1, src: "whatsapp", med: "familia", camp: "entrega1", city: "Lancaster", country: "US", dev: "Móvil", os: "iOS", dur: 380, scroll: 100, share: true, buy: false, reply: true },
+    { daysAgo: 2, src: "whatsapp", med: "amigos", camp: "entrega1", city: "Quetzaltenango", country: "GT", dev: "Móvil", os: "Android", dur: 190, scroll: 85, share: false, buy: false, reply: false },
+    { daysAgo: 3, src: "whatsapp", med: "estado", camp: "entrega1", city: "San Salvador", country: "SV", dev: "Móvil", os: "Android", dur: 225, scroll: 88, share: true, buy: false, reply: false },
+    { daysAgo: 4, src: "", med: "", camp: "", city: "Ciudad de México", country: "MX", dev: "Escritorio", os: "Windows", dur: 145, scroll: 64, share: false, buy: false, reply: false },
+    { daysAgo: 5, src: "whatsapp", med: "exalumnos", camp: "entrega1", city: "Madrid", country: "ES", dev: "Tablet", os: "iOS", dur: 310, scroll: 95, share: false, buy: true, reply: false },
+    { daysAgo: 7, src: "whatsapp", med: "primos", camp: "entrega1", city: "Asunción Mita", country: "GT", dev: "Móvil", os: "Android", dur: 270, scroll: 100, share: true, buy: false, reply: true },
+    { daysAgo: 7, src: "whatsapp", med: "primos", camp: "entrega1", city: "Ciudad de Guatemala", country: "GT", dev: "Móvil", os: "iOS", dur: 300, scroll: 95, share: false, buy: false, reply: false },
+    { daysAgo: 7, src: "whatsapp", med: "amigos", camp: "entrega1", city: "Ciudad de Guatemala", country: "GT", dev: "Móvil", os: "Android", dur: 215, scroll: 86, share: false, buy: false, reply: false },
+    { daysAgo: 7, src: "whatsapp", med: "estado", camp: "entrega1", city: "Jutiapa", country: "GT", dev: "Móvil", os: "Android", dur: 165, scroll: 70, share: false, buy: false, reply: false },
+    { daysAgo: 7, src: "whatsapp", med: "familia", camp: "entrega1", city: "Houston", country: "US", dev: "Móvil", os: "iOS", dur: 350, scroll: 100, share: true, buy: true, reply: false },
+    { daysAgo: 9, src: "", med: "", camp: "", city: "Bogotá", country: "CO", dev: "Escritorio", os: "Windows", dur: 195, scroll: 80, share: false, buy: false, reply: false },
+    { daysAgo: 11, src: "whatsapp", med: "amigos", camp: "entrega1", city: "Ciudad de Guatemala", country: "GT", dev: "Escritorio", os: "macOS", dur: 280, scroll: 92, share: false, buy: false, reply: false },
+  ];
+
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    const sid = `demo_session_${i}_${Date.now()}`;
+    const vid = `demo_visitor_${i % 15}`;
+    const created = new Date(Date.now() - s.daysAgo * 86400 * 1000 - i * 1800 * 1000).toISOString();
+    await sql`
+      INSERT INTO visits (
+        session_id, visitor_id, entrega_num, page_path,
+        utm_source, utm_medium, utm_campaign, referrer,
+        country, city, timezone, device, os, browser,
+        duration_sec, max_scroll, completed,
+        clicked_share, clicked_buy, clicked_reply, is_demo,
+        created_at, last_seen_at
+      )
+      VALUES (
+        ${sid}, ${vid}, 1, '/entrega/1',
+        ${s.src}, ${s.med}, ${s.camp}, ${s.src ? "WhatsApp" : "Directo / WhatsApp"},
+        ${s.country}, ${s.city}, 'America/Guatemala', ${s.dev}, ${s.os}, 'Chrome',
+        ${s.dur}, ${s.scroll}, ${s.scroll >= 85},
+        ${s.share}, ${s.buy}, ${s.reply}, TRUE,
+        ${created}::timestamptz, ${created}::timestamptz
+      )
+    `;
+  }
+  return samples.length;
+}
+
+export async function clearVisits(scope: "demo" | "all"): Promise<void> {
   if (!hasDatabase()) return;
   await ensureDatabaseReady();
   const sql = getSql();
-  await sql`TRUNCATE TABLE visits RESTART IDENTITY`;
+  if (scope === "demo") {
+    await sql`DELETE FROM visits WHERE is_demo = TRUE`;
+  } else {
+    await sql`TRUNCATE TABLE visits RESTART IDENTITY`;
+  }
 }

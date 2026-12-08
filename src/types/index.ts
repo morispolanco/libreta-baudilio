@@ -1,4 +1,6 @@
 export type ChapterStatus = "publicada" | "proximamente";
+export type ReactionType = "me_llego" | "buen_consejo" | "esperando_martes";
+export type CommentStatus = "aprobado" | "oculto";
 
 export interface Chapter {
   id?: number;
@@ -24,6 +26,8 @@ export interface SiteSettings {
   author_name: string;
   schedule_banner: string;
   whatsapp_number: string;
+  whatsapp_group_url: string;
+  ga4_id: string;
   store_enabled: boolean;
   store_title: string;
   store_description: string;
@@ -65,6 +69,31 @@ export interface VisitRow {
   clicked_share: boolean;
   clicked_buy: boolean;
   clicked_reply: boolean;
+  is_demo: boolean;
   created_at: string;
   last_seen_at: string;
+}
+
+export interface CommentRow {
+  id: number;
+  entrega_num: number;
+  author_name: string;
+  message: string;
+  status: CommentStatus;
+  created_at: string;
+}
+
+export interface ReactionCounts {
+  me_llego: number;
+  buen_consejo: number;
+  esperando_martes: number;
+}
+
+export interface SubscriberRow {
+  id: number;
+  contact: string;
+  contact_type: "email" | "whatsapp";
+  name: string;
+  source_entrega: number | null;
+  created_at: string;
 }

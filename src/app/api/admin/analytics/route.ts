@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminAuthenticated } from "@/lib/auth";
-import { clearAllVisits, getChapters, getVisitsForRange, hasDatabase } from "@/lib/db";
+import {
+  clearVisits,
+  getChapters,
+  getEngagementSummaryCounts,
+  getVisitsForRange,
+  hasDatabase,
+  seedDemoVisits,
+} from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
@@ -37,9 +44,10 @@ export async function GET(req: NextRequest) {
     const entregaNum = entregaParam && entregaParam !== "all" ? Number(entregaParam) : null;
     const format = searchParams.get("format");
 
-    const [visits, chapters] = await Promise.all([
+    const [visits, chapters, engagement] = await Promise.all([
       getVisitsForRange(range, entregaNum),
       getChapters(true),
+      getEngagementSummaryCounts(),
     ]);
 
     if (format === "csv") {
@@ -62,6 +70,7 @@ export async function GET(req: NextRequest) {
         "clic_compartir",
         "clic_responder",
         "clic_tienda",
+        "es_demo",
       ];
       const escapeCsv = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
       const lines = [
@@ -86,6 +95,7 @@ export async function GET(req: NextRequest) {
             v.clicked_share ? "Si" : "No",
             v.clicked_reply ? "Si" : "No",
             v.clicked_buy ? "Si" : "No",
+            v.is_demo ? "Si" : "No",
           ]
             .map(escapeCsv)
             .join(",")
@@ -113,8 +123,8 @@ export async function GET(req: NextRequest) {
     const shareClicks = visits.filter((v) => v.clicked_share).length;
     const replyClicks = visits.filter((v) => v.clicked_reply).length;
     const buyClicks = visits.filter((v) => v.clicked_buy).length;
+    const hasDemoData = visits.some((v) => v.is_demo);
 
-    // Procedencia combinada (prioriza etiquetas UTM para grupos de WhatsApp)
     const sourceLabels = visits.map((v) => {
       if (v.utm_source || v.utm_medium) {
         const parts = [v.utm_source || "directo", v.utm_medium || "general"];
@@ -123,9 +133,8 @@ export async function GET(req: NextRequest) {
       }
       return v.referrer || "Directo / WhatsApp";
     });
-    const bySource = groupCount(sourceLabels).slice(0, 12);
+    const bySource = groupCount(sourceLabels).slice(0, 10);
 
-    // Geografía (País y Ciudad)
     const byCountry = groupCount(visits.map((v) => v.country || "Desconocido")).slice(0, 10);
     const byCity = groupCount(
       visits.map((v) =>
@@ -135,11 +144,9 @@ export async function GET(req: NextRequest) {
       )
     ).slice(0, 10);
 
-    // Dispositivos y SO
     const byDevice = groupCount(visits.map((v) => v.device || "Móvil"));
     const byOS = groupCount(visits.map((v) => v.os || "Otro"));
 
-    // Evolución diaria (últimos 14 días)
     const dayCounts = new Map<string, number>();
     const today = new Date();
     for (let i = 13; i >= 0; i--) {
@@ -157,10 +164,10 @@ export async function GET(req: NextRequest) {
     const dailyTrend = Array.from(dayCounts.entries()).map(([date, count]) => {
       const d = new Date(`${date}T12:00:00Z`);
       const isTuesday = d.getUTCDay() === 2;
-      return { date, count, isTuesday };
+      const dayLabel = date.slice(5, 10).replace("-", "/");
+      return { date, dayLabel, count, isTuesday };
     });
 
-    // Rendimiento por entrega
     const chapterTitleMap = new Map<number, string>();
     for (const ch of chapters) {
       chapterTitleMap.set(ch.entrega_num, ch.title);
@@ -193,6 +200,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       dbConnected: hasDatabase(),
+      hasDemoData,
       kpis: {
         totalVisits,
         uniqueVisitors,
@@ -203,6 +211,9 @@ export async function GET(req: NextRequest) {
         shareClicks,
         replyClicks,
         buyClicks,
+        totalComments: engagement.totalComments,
+        totalReactions: engagement.totalReactions,
+        totalSubscribers: engagement.totalSubscribers,
       },
       dailyTrend,
       bySource,
@@ -219,16 +230,36 @@ export async function GET(req: NextRequest) {
   }
 }
 
-export async function DELETE() {
+export async function POST() {
+  const ok = await isAdminAuthenticated();
+  if (!ok) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
+  if (!hasDatabase()) {
+    return NextResponse.json(
+      { error: "Conecta DATABASE_URL (Neon PostgreSQL) para probar la analítica." },
+      { status: 400 }
+    );
+  }
+  try {
+    const count = await seedDemoVisits();
+    return NextResponse.json({ ok: true, count });
+  } catch (error) {
+    console.error("Error POST /api/admin/analytics:", error);
+    return NextResponse.json({ error: "No se pudieron cargar los datos de prueba." }, { status: 500 });
+  }
+}
+
+export async function DELETE(req: NextRequest) {
   const ok = await isAdminAuthenticated();
   if (!ok) {
     return NextResponse.json({ error: "No autorizado" }, { status: 401 });
   }
   try {
-    await clearAllVisits();
-    return NextResponse.json({ ok: true });
+    const { searchParams } = new URL(req.url);
+    const scope = searchParams.get("scope") === "all" ? "all" : "demo";
+    await clearVisits(scope);
+    return NextResponse.json({ ok: true, scope });
   } catch (error) {
     console.error("Error DELETE /api/admin/analytics:", error);
-    return NextResponse.json({ error: "No se pudo limpiar la tabla de visitas." }, { status: 500 });
+    return NextResponse.json({ error: "No se pudieron limpiar las visitas." }, { status: 500 });
   }
 }

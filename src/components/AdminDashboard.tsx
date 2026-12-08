@@ -1,11 +1,12 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
   ArrowLeft,
   BarChart3,
+  Bell,
   BookOpen,
   Check,
   Clock,
@@ -15,9 +16,11 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  FlaskConical,
   Globe,
   Lock,
   LogOut,
+  MessageSquare,
   Plus,
   RefreshCw,
   Save,
@@ -25,11 +28,26 @@ import {
   Share2,
   Smartphone,
   Trash2,
+  Upload,
   Users,
 } from "lucide-react";
-import { Chapter, SiteSettings, VisitRow } from "@/types";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Legend,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { Chapter, CommentRow, SiteSettings, SubscriberRow, VisitRow } from "@/types";
 
 type AdminTab = "analitica" | "entregas" | "whatsapp" | "ajustes";
+type ContentSubTab = "capitulos" | "comentarios" | "suscriptores";
 type RangeKey = "today" | "7d" | "30d" | "all";
 
 interface CountItem {
@@ -40,6 +58,7 @@ interface CountItem {
 
 interface AnalyticsData {
   dbConnected: boolean;
+  hasDemoData: boolean;
   kpis: {
     totalVisits: number;
     uniqueVisitors: number;
@@ -50,8 +69,11 @@ interface AnalyticsData {
     shareClicks: number;
     replyClicks: number;
     buyClicks: number;
+    totalComments: number;
+    totalReactions: number;
+    totalSubscribers: number;
   };
-  dailyTrend: { date: string; count: number; isTuesday: boolean }[];
+  dailyTrend: { date: string; dayLabel: string; count: number; isTuesday: boolean }[];
   bySource: CountItem[];
   byCountry: CountItem[];
   byCity: CountItem[];
@@ -68,6 +90,8 @@ interface AnalyticsData {
   }[];
   recentVisits: VisitRow[];
 }
+
+const PIE_COLORS = ["#8C4A27", "#4A6B5D", "#2B547E", "#C48A47", "#7A6A58"];
 
 function formatDuration(seconds: number): string {
   const s = Math.max(0, Math.round(seconds || 0));
@@ -98,23 +122,26 @@ export default function AdminDashboard() {
   const [authError, setAuthError] = useState("");
 
   const [tab, setTab] = useState<AdminTab>("analitica");
+  const [contentSubTab, setContentSubTab] = useState<ContentSubTab>("capitulos");
   const [range, setRange] = useState<RangeKey>("30d");
   const [entregaFilter, setEntregaFilter] = useState<string>("all");
 
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
   const [chapters, setChapters] = useState<Chapter[]>([]);
+  const [comments, setComments] = useState<CommentRow[]>([]);
+  const [subscribers, setSubscribers] = useState<SubscriberRow[]>([]);
   const [settings, setSettings] = useState<SiteSettings | null>(null);
   const [newPin, setNewPin] = useState("");
   const [loadingData, setLoadingData] = useState(false);
+  const [demoLoading, setDemoLoading] = useState(false);
   const [toast, setToast] = useState<string>("");
 
-  // Excluir mis propias visitas en este navegador
   const [ignoreMyDevice, setIgnoreMyDevice] = useState<boolean>(false);
 
-  // Editor de capítulo
   const [editingChapter, setEditingChapter] = useState<Chapter | null>(null);
   const [savingChapter, setSavingChapter] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
 
   // Generador WhatsApp UTM
   const [waEntrega, setWaEntrega] = useState<number>(1);
@@ -125,7 +152,7 @@ export default function AdminDashboard() {
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(""), 3200);
+    setTimeout(() => setToast(""), 3400);
   };
 
   useEffect(() => {
@@ -178,10 +205,11 @@ export default function AdminDashboard() {
     }
   }, [range, entregaFilter]);
 
-  const loadChaptersAndSettings = useCallback(async () => {
-    const [chRes, setRes] = await Promise.all([
+  const loadContentAndSettings = useCallback(async () => {
+    const [chRes, setRes, commRes] = await Promise.all([
       fetch("/api/admin/chapters"),
       fetch("/api/admin/settings"),
+      fetch("/api/admin/comments"),
     ]);
     if (chRes.ok) {
       const d = await chRes.json();
@@ -192,14 +220,19 @@ export default function AdminDashboard() {
       const d = await setRes.json();
       setSettings(d.settings || null);
     }
+    if (commRes.ok) {
+      const d = await commRes.json();
+      setComments(d.comments || []);
+      setSubscribers(d.subscribers || []);
+    }
   }, []);
 
   useEffect(() => {
     if (authenticated) {
       loadAnalytics();
-      loadChaptersAndSettings();
+      loadContentAndSettings();
     }
-  }, [authenticated, loadAnalytics, loadChaptersAndSettings]);
+  }, [authenticated, loadAnalytics, loadContentAndSettings]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -222,6 +255,39 @@ export default function AdminDashboard() {
   const handleLogout = async () => {
     await fetch("/api/admin/auth", { method: "DELETE" });
     setAuthenticated(false);
+  };
+
+  const handleLoadDemoData = async () => {
+    setDemoLoading(true);
+    try {
+      const res = await fetch("/api/admin/analytics", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "No se pudieron cargar los datos de prueba.");
+        return;
+      }
+      await loadAnalytics();
+      showToast(`Se cargaron ${data.count} visitas de prueba para verificar las gráficas.`);
+    } finally {
+      setDemoLoading(false);
+    }
+  };
+
+  const handleClearVisits = async (scope: "demo" | "all") => {
+    const msg =
+      scope === "demo"
+        ? "¿Eliminar únicamente los datos de prueba (conservando tus visitas reales)?"
+        : "¿Seguro que deseas borrar TODAS las visitas registradas?";
+    if (!window.confirm(msg)) return;
+    const res = await fetch(`/api/admin/analytics?scope=${scope}`, { method: "DELETE" });
+    if (res.ok) {
+      await loadAnalytics();
+      showToast(
+        scope === "demo"
+          ? "Datos de prueba eliminados. Solo quedan tus visitas reales."
+          : "Analítica reiniciada a cero."
+      );
+    }
   };
 
   const handleToggleStatus = async (ch: Chapter) => {
@@ -263,7 +329,7 @@ export default function AdminDashboard() {
         showToast(data.error || "Error al guardar la entrega.");
         return;
       }
-      await loadChaptersAndSettings();
+      await loadContentAndSettings();
       setEditingChapter(null);
       showToast(`Entrega ${editingChapter.entrega_num} guardada correctamente.`);
     } finally {
@@ -296,8 +362,41 @@ export default function AdminDashboard() {
     if (!window.confirm(`¿Eliminar permanentemente la Entrega ${num}?`)) return;
     const res = await fetch(`/api/admin/chapters?entrega_num=${num}`, { method: "DELETE" });
     if (res.ok) {
-      await loadChaptersAndSettings();
+      await loadContentAndSettings();
       showToast(`Entrega ${num} eliminada.`);
+    }
+  };
+
+  const handleToggleCommentStatus = async (c: CommentRow) => {
+    const nextStatus = c.status === "aprobado" ? "oculto" : "aprobado";
+    const res = await fetch("/api/admin/comments", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: c.id, status: nextStatus }),
+    });
+    if (res.ok) {
+      setComments((prev) =>
+        prev.map((item) => (item.id === c.id ? { ...item, status: nextStatus } : item))
+      );
+      showToast(nextStatus === "aprobado" ? "Comentario visible en la web." : "Comentario ocultado.");
+    }
+  };
+
+  const handleDeleteComment = async (id: number) => {
+    if (!window.confirm("¿Eliminar este comentario permanentemente?")) return;
+    const res = await fetch(`/api/admin/comments?id=${id}`, { method: "DELETE" });
+    if (res.ok) {
+      setComments((prev) => prev.filter((c) => c.id !== id));
+      showToast("Comentario eliminado.");
+    }
+  };
+
+  const handleDeleteSubscriber = async (id: number) => {
+    if (!window.confirm("¿Eliminar este suscriptor de la lista?")) return;
+    const res = await fetch(`/api/admin/comments?subscriber_id=${id}`, { method: "DELETE" });
+    if (res.ok) {
+      setSubscribers((prev) => prev.filter((s) => s.id !== id));
+      showToast("Suscriptor eliminado.");
     }
   };
 
@@ -306,7 +405,10 @@ export default function AdminDashboard() {
     if (!settings) return;
     setSavingSettings(true);
     try {
-      const payload = { ...settings, ...(newPin.trim().length >= 4 ? { admin_pin: newPin.trim() } : {}) };
+      const payload = {
+        ...settings,
+        ...(newPin.trim().length >= 4 ? { admin_pin: newPin.trim() } : {}),
+      };
       const res = await fetch("/api/admin/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -325,12 +427,28 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleClearVisits = async () => {
-    if (!window.confirm("¿Seguro que deseas borrar TODOS los registros de visitas de prueba?")) return;
-    const res = await fetch("/api/admin/analytics", { method: "DELETE" });
-    if (res.ok) {
-      await loadAnalytics();
-      showToast("Analítica reiniciada a cero.");
+  const handleImportBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await fetch("/api/admin/backup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(parsed),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "No se pudo importar el respaldo.");
+        return;
+      }
+      await loadContentAndSettings();
+      showToast(data.message || "Respaldo importado con éxito.");
+    } catch {
+      showToast("El archivo seleccionado no es un JSON válido.");
+    } finally {
+      if (backupInputRef.current) backupInputRef.current.value = "";
     }
   };
 
@@ -438,13 +556,10 @@ export default function AdminDashboard() {
     );
   }
 
-  const maxDaily = Math.max(1, ...(analytics?.dailyTrend.map((d) => d.count) || [1]));
-
   return (
     <div className="min-h-screen bg-[#F7F4EE] text-[#1F1D1A]">
-      {/* Toast flotante */}
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 bg-[#1F1D1A] text-white text-xs sm:text-sm px-4 py-3 rounded-xl shadow-xl">
+        <div className="fixed bottom-5 right-5 z-50 bg-[#1F1D1A] text-white text-xs sm:text-sm px-4 py-3 rounded-xl shadow-xl max-w-sm">
           {toast}
         </div>
       )}
@@ -462,7 +577,7 @@ export default function AdminDashboard() {
             </Link>
             <div>
               <h1 className="font-serif font-bold text-lg leading-tight">
-                Panel Editorial · Baudilio
+                Panel Editorial · La libreta de Baudilio
               </h1>
               <div className="flex items-center gap-2 text-xs text-[#6B5F52]">
                 <span
@@ -497,13 +612,17 @@ export default function AdminDashboard() {
           </div>
         </div>
 
-        {/* Pestañas */}
+        {/* 4 Pestañas principales */}
         <div className="max-w-6xl mx-auto px-4 flex gap-1 overflow-x-auto">
           {[
-            { id: "analitica", label: "Analítica de visitantes", icon: BarChart3 },
-            { id: "entregas", label: `Entregas (${chapters.length})`, icon: BookOpen },
-            { id: "whatsapp", label: "Difusión WhatsApp", icon: Share2 },
-            { id: "ajustes", label: "Negocio y Ajustes", icon: Settings },
+            { id: "analitica", label: "1. Analítica en vivo", icon: BarChart3 },
+            {
+              id: "entregas",
+              label: `2. Entregas y Comunidad (${chapters.length})`,
+              icon: BookOpen,
+            },
+            { id: "whatsapp", label: "3. Enlaces WhatsApp", icon: Share2 },
+            { id: "ajustes", label: "4. Negocio, GA4 y Respaldo", icon: Settings },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -526,17 +645,17 @@ export default function AdminDashboard() {
       </header>
 
       <main className="max-w-6xl mx-auto px-4 py-6 space-y-6">
-        {/* Aviso si falta conectar Neon / DATABASE_URL */}
         {!dbConnected && (
           <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 flex items-start gap-3 text-sm text-amber-950">
             <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
             <div>
               <p className="font-semibold mb-1">Falta conectar tu base de datos PostgreSQL (Neon)</p>
               <p className="text-xs leading-relaxed">
-                Tu sitio ya funciona para leer la Entrega 1, pero para guardar visitas reales en la
-                analítica y publicar capítulos desde este panel, entra a tu proyecto en Vercel →{" "}
-                <strong>Storage → Create Database → Neon Postgres</strong> (gratis). Vercel agregará{" "}
-                <code>DATABASE_URL</code> automáticamente y al redesplegar todas las tablas se crearán solas.
+                Tu sitio ya permite leer la Entrega 1, pero para registrar visitas, comentarios,
+                reacciones, suscriptores y publicar capítulos desde este panel, entra a tu proyecto en
+                Vercel → <strong>Storage → Create Database → Neon Postgres</strong> (gratis).
+                Vercel agregará <code>DATABASE_URL</code> automáticamente y al redesplegar todas las
+                tablas se crearán solas.
               </p>
             </div>
           </div>
@@ -545,7 +664,7 @@ export default function AdminDashboard() {
         {/* ==================== PESTAÑA 1: ANALÍTICA ==================== */}
         {tab === "analitica" && (
           <div className="space-y-6">
-            {/* Barra de filtros */}
+            {/* Barra de filtros y acciones */}
             <div className="bg-white rounded-2xl border border-[#E6DDD0] p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 {(
@@ -591,11 +710,31 @@ export default function AdminDashboard() {
                       ? "bg-emerald-50 border-emerald-300 text-emerald-800"
                       : "bg-white border-[#DFD4C3] text-[#6B5F52]"
                   }`}
-                  title="Evita que tus propias pruebas de lectura sumen en la analítica"
                 >
                   {ignoreMyDevice ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   {ignoreMyDevice ? "Mis visitas excluidas" : "Excluir mis visitas"}
                 </button>
+
+                {dbConnected && !analytics?.hasDemoData && (
+                  <button
+                    onClick={handleLoadDemoData}
+                    disabled={demoLoading}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-[#D8C5AF] bg-[#FAF4EC] text-[#733B1E] hover:bg-[#F1E6D6]"
+                  >
+                    <FlaskConical className="w-3.5 h-3.5" />
+                    {demoLoading ? "Cargando..." : "Cargar datos de prueba"}
+                  </button>
+                )}
+
+                {dbConnected && analytics?.hasDemoData && (
+                  <button
+                    onClick={() => handleClearVisits("demo")}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-200"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Limpiar datos de prueba
+                  </button>
+                )}
 
                 <button
                   onClick={loadAnalytics}
@@ -615,19 +754,30 @@ export default function AdminDashboard() {
               </div>
             </div>
 
-            {/* 6 Tarjetas KPI */}
-            <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+            {analytics?.hasDemoData && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Estás viendo <strong>datos de prueba</strong> cargados para verificar las gráficas antes del lanzamiento.
+                </span>
+                <button
+                  onClick={() => handleClearVisits("demo")}
+                  className="underline font-semibold"
+                >
+                  Limpiar solo los datos de prueba ahora
+                </button>
+              </div>
+            )}
+
+            {/* 8 Tarjetas KPI */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <div className="bg-white rounded-2xl border border-[#E6DDD0] p-4">
                 <p className="text-xs text-[#6B5F52] flex items-center gap-1.5 mb-1">
-                  <Eye className="w-3.5 h-3.5 text-[#8C4A27]" /> Visitas
+                  <Eye className="w-3.5 h-3.5 text-[#8C4A27]" /> Visitas totales
                 </p>
                 <p className="text-2xl font-bold">{analytics?.kpis.totalVisits ?? 0}</p>
-              </div>
-              <div className="bg-white rounded-2xl border border-[#E6DDD0] p-4">
-                <p className="text-xs text-[#6B5F52] flex items-center gap-1.5 mb-1">
-                  <Users className="w-3.5 h-3.5 text-[#8C4A27]" /> Lectores únicos
+                <p className="text-[11px] text-[#6B5F52]">
+                  {analytics?.kpis.uniqueVisitors ?? 0} lectores únicos
                 </p>
-                <p className="text-2xl font-bold">{analytics?.kpis.uniqueVisitors ?? 0}</p>
               </div>
               <div className="bg-white rounded-2xl border border-[#E6DDD0] p-4">
                 <p className="text-xs text-[#6B5F52] flex items-center gap-1.5 mb-1">
@@ -636,110 +786,217 @@ export default function AdminDashboard() {
                 <p className="text-2xl font-bold">
                   {formatDuration(analytics?.kpis.avgDurationSec ?? 0)}
                 </p>
+                <p className="text-[11px] text-[#6B5F52]">
+                  Lectura activa en pantalla
+                </p>
               </div>
               <div className="bg-white rounded-2xl border border-[#E6DDD0] p-4">
                 <p className="text-xs text-[#6B5F52] flex items-center gap-1.5 mb-1">
-                  <BookOpen className="w-3.5 h-3.5 text-[#8C4A27]" /> Lectura completada
+                  <BookOpen className="w-3.5 h-3.5 text-[#8C4A27]" /> Lecturas completadas
                 </p>
                 <p className="text-2xl font-bold">{analytics?.kpis.completionRate ?? 0}%</p>
                 <p className="text-[11px] text-[#6B5F52]">
-                  Scroll medio: {analytics?.kpis.avgScrollPct ?? 0}%
+                  Scroll medio: {analytics?.kpis.avgScrollPct ?? 0}% ({analytics?.kpis.completedCount ?? 0} ≥85%)
                 </p>
               </div>
               <div className="bg-white rounded-2xl border border-[#E6DDD0] p-4">
                 <p className="text-xs text-[#6B5F52] flex items-center gap-1.5 mb-1">
-                  <Share2 className="w-3.5 h-3.5 text-emerald-700" /> WhatsApp
+                  <Share2 className="w-3.5 h-3.5 text-emerald-700" /> WhatsApp y Tienda
                 </p>
                 <p className="text-2xl font-bold">
                   {(analytics?.kpis.shareClicks ?? 0) + (analytics?.kpis.replyClicks ?? 0)}
                 </p>
                 <p className="text-[11px] text-[#6B5F52]">
-                  {analytics?.kpis.shareClicks ?? 0} comp · {analytics?.kpis.replyClicks ?? 0} resp
+                  {analytics?.kpis.shareClicks ?? 0} comp · {analytics?.kpis.replyClicks ?? 0} resp · {analytics?.kpis.buyClicks ?? 0} tienda
                 </p>
               </div>
               <div className="bg-white rounded-2xl border border-[#E6DDD0] p-4">
-                <p className="text-xs text-[#6B5F52] mb-1">Clics tienda</p>
-                <p className="text-2xl font-bold">{analytics?.kpis.buyClicks ?? 0}</p>
-                <p className="text-[11px] text-[#6B5F52]">Editorial Arjé</p>
+                <p className="text-xs text-[#6B5F52] flex items-center gap-1.5 mb-1">
+                  <MessageSquare className="w-3.5 h-3.5 text-[#8C4A27]" /> Comentarios
+                </p>
+                <p className="text-2xl font-bold">{analytics?.kpis.totalComments ?? 0}</p>
+                <p className="text-[11px] text-[#6B5F52]">En La libreta abierta</p>
+              </div>
+              <div className="bg-white rounded-2xl border border-[#E6DDD0] p-4">
+                <p className="text-xs text-[#6B5F52] flex items-center gap-1.5 mb-1">
+                  <Users className="w-3.5 h-3.5 text-[#8C4A27]" /> Reacciones
+                </p>
+                <p className="text-2xl font-bold">{analytics?.kpis.totalReactions ?? 0}</p>
+                <p className="text-[11px] text-[#6B5F52]">Me llegó / Consejo / Martes</p>
+              </div>
+              <div className="bg-white rounded-2xl border border-[#E6DDD0] p-4">
+                <p className="text-xs text-[#6B5F52] flex items-center gap-1.5 mb-1">
+                  <Bell className="w-3.5 h-3.5 text-[#8C4A27]" /> Suscriptores
+                </p>
+                <p className="text-2xl font-bold">{analytics?.kpis.totalSubscribers ?? 0}</p>
+                <p className="text-[11px] text-[#6B5F52]">Avisos de los martes</p>
+              </div>
+              <div className="bg-white rounded-2xl border border-[#E6DDD0] p-4">
+                <p className="text-xs text-[#6B5F52] flex items-center gap-1.5 mb-1">
+                  <Globe className="w-3.5 h-3.5 text-[#8C4A27]" /> Países activos
+                </p>
+                <p className="text-2xl font-bold">{analytics?.byCountry.length ?? 0}</p>
+                <p className="text-[11px] text-[#6B5F52]">
+                  {analytics?.byCountry[0]?.label || "Sin datos aún"}
+                </p>
               </div>
             </div>
 
-            {/* Evolución últimos 14 días (CSS puro) */}
+            {/* Gráfica Recharts 1: Evolución diaria */}
             <section className="bg-white rounded-2xl border border-[#E6DDD0] p-5">
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <h2 className="font-serif font-bold text-base">Evolución diaria (últimos 14 días)</h2>
-                  <p className="text-xs text-[#6B5F52]">
-                    Las barras en terracota destacan los martes de publicación
-                  </p>
-                </div>
+              <div className="mb-4">
+                <h2 className="font-serif font-bold text-base">
+                  Evolución diaria de visitas (últimos 14 días)
+                </h2>
+                <p className="text-xs text-[#6B5F52]">
+                  Las barras en terracota destacan los martes de publicación
+                </p>
               </div>
-              <div className="grid gap-1.5 items-end h-36 pt-4" style={{ gridTemplateColumns: "repeat(14, minmax(0, 1fr))" }}>
-                {(analytics?.dailyTrend || []).map((day) => {
-                  const pct = Math.max(4, Math.round((day.count / maxDaily) * 100));
-                  return (
-                    <div key={day.date} className="flex flex-col items-center h-full justify-end gap-1">
-                      <span className="text-[10px] font-medium text-[#6B5F52]">
-                        {day.count > 0 ? day.count : ""}
-                      </span>
-                      <div
-                        className={`w-full rounded-t-md transition-all ${
-                          day.isTuesday ? "bg-[#8C4A27]" : "bg-[#CBBBA4]"
-                        }`}
-                        style={{ height: `${day.count > 0 ? pct : 4}%` }}
-                        title={`${day.date}: ${day.count} visitas${day.isTuesday ? " (Martes)" : ""}`}
-                      />
-                      <span className="text-[10px] text-[#6B5F52] truncate">
-                        {day.date.slice(8, 10)}
-                      </span>
-                    </div>
-                  );
-                })}
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={analytics?.dailyTrend || []}
+                    margin={{ top: 8, right: 8, left: -18, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#EFE7DB" vertical={false} />
+                    <XAxis dataKey="dayLabel" tick={{ fontSize: 11, fill: "#6B5F52" }} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#6B5F52" }} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "#FAF7F2",
+                        borderColor: "#E2D6C5",
+                        borderRadius: "12px",
+                        fontSize: "12px",
+                      }}
+                      formatter={(val: number) => [`${val} visitas`, "Lecturas"]}
+                      labelFormatter={(label) => `Fecha: ${label}`}
+                    />
+                    <Bar dataKey="count" radius={[6, 6, 0, 0]}>
+                      {(analytics?.dailyTrend || []).map((entry, index) => (
+                        <Cell
+                          key={`cell-${index}`}
+                          fill={entry.isTuesday ? "#8C4A27" : "#CBBBA4"}
+                        />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
               </div>
             </section>
 
-            {/* Rejilla: Procedencia, Geografía, Dispositivos */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-              {/* Procedencia / Grupos WhatsApp */}
+            {/* Gráficas Recharts 2 y 3: Procedencia (UTM) + Dispositivos */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <section className="bg-white rounded-2xl border border-[#E6DDD0] p-5">
-                <h2 className="font-serif font-bold text-base mb-1">Procedencia y Grupos</h2>
+                <h2 className="font-serif font-bold text-base mb-1">
+                  Procedencia y Grupos de WhatsApp
+                </h2>
                 <p className="text-xs text-[#6B5F52] mb-4">
-                  Etiquetas UTM (primos, grupos, estado) y sitios de referencia
+                  Clasificado automáticamente por etiquetas UTM (primos, amigos, estado) y referrer
                 </p>
                 {analytics?.bySource.length ? (
-                  <div className="space-y-3">
-                    {analytics.bySource.map((item) => (
-                      <div key={item.label}>
-                        <div className="flex justify-between text-xs mb-1 gap-2">
-                          <span className="font-medium truncate">{item.label}</span>
-                          <span className="text-[#6B5F52] shrink-0">
-                            {item.count} ({item.pct}%)
-                          </span>
-                        </div>
-                        <div className="h-2 rounded-full bg-[#F1EAE0] overflow-hidden">
-                          <div
-                            className="h-full bg-[#8C4A27] rounded-full"
-                            style={{ width: `${item.pct}%` }}
-                          />
-                        </div>
-                      </div>
-                    ))}
+                  <div className="h-64 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={analytics.bySource.slice(0, 7)}
+                        layout="vertical"
+                        margin={{ top: 4, right: 16, left: 10, bottom: 4 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="#EFE7DB" horizontal={false} />
+                        <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: "#6B5F52" }} />
+                        <YAxis
+                          type="category"
+                          dataKey="label"
+                          width={145}
+                          tick={{ fontSize: 11, fill: "#3E332A" }}
+                        />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: "#FAF7F2",
+                            borderColor: "#E2D6C5",
+                            borderRadius: "12px",
+                            fontSize: "12px",
+                          }}
+                          formatter={(val: number) => [`${val} visitas`, "Origen"]}
+                        />
+                        <Bar dataKey="count" fill="#8C4A27" radius={[0, 6, 6, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
                   </div>
                 ) : (
-                  <p className="text-xs text-[#6B5F52] italic">Sin visitas registradas aún.</p>
+                  <p className="text-xs text-[#6B5F52] italic py-10 text-center">
+                    Sin visitas registradas aún. Usa «Cargar datos de prueba» para ver las gráficas.
+                  </p>
                 )}
               </section>
 
-              {/* Países y Ciudades */}
               <section className="bg-white rounded-2xl border border-[#E6DDD0] p-5">
                 <h2 className="font-serif font-bold text-base mb-1 flex items-center gap-1.5">
-                  <Globe className="w-4 h-4 text-[#8C4A27]" /> Ubicación de lectores
+                  <Smartphone className="w-4 h-4 text-[#8C4A27]" /> Dispositivos y Sistemas
                 </h2>
                 <p className="text-xs text-[#6B5F52] mb-4">
-                  Detectada automáticamente por Vercel (ciudad y país)
+                  Proporción de lectores en móvil, tablet y escritorio
+                </p>
+                {analytics?.byDevice.length ? (
+                  <>
+                    <div className="h-52 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={analytics.byDevice}
+                            dataKey="count"
+                            nameKey="label"
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={48}
+                            outerRadius={78}
+                            paddingAngle={3}
+                          >
+                            {analytics.byDevice.map((_, idx) => (
+                              <Cell key={idx} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
+                            ))}
+                          </Pie>
+                          <Tooltip
+                            contentStyle={{
+                              backgroundColor: "#FAF7F2",
+                              borderColor: "#E2D6C5",
+                              borderRadius: "12px",
+                              fontSize: "12px",
+                            }}
+                          />
+                          <Legend wrapperStyle={{ fontSize: "12px" }} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+                    <div className="pt-2 border-t border-[#F1EAE0] flex flex-wrap gap-1.5 justify-center">
+                      {analytics.byOS.map((os) => (
+                        <span
+                          key={os.label}
+                          className="text-[11px] px-2.5 py-1 rounded-full bg-[#F3EDE3] text-[#4C3E32]"
+                        >
+                          {os.label}: {os.count} ({os.pct}%)
+                        </span>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-xs text-[#6B5F52] italic py-10 text-center">
+                    Sin datos de dispositivos aún.
+                  </p>
+                )}
+              </section>
+            </div>
+
+            {/* Ubicación + Rendimiento por entrega */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <section className="bg-white rounded-2xl border border-[#E6DDD0] p-5">
+                <h2 className="font-serif font-bold text-base mb-1 flex items-center gap-1.5">
+                  <Globe className="w-4 h-4 text-[#8C4A27]" /> Ciudades y Países
+                </h2>
+                <p className="text-xs text-[#6B5F52] mb-4">
+                  Detectados automáticamente por Vercel
                 </p>
                 {analytics?.byCity.length ? (
-                  <div className="space-y-3">
+                  <div className="space-y-2.5">
                     {analytics.byCity.map((item) => (
                       <div key={item.label}>
                         <div className="flex justify-between text-xs mb-1 gap-2">
@@ -762,104 +1019,59 @@ export default function AdminDashboard() {
                 )}
               </section>
 
-              {/* Dispositivos y SO */}
-              <section className="bg-white rounded-2xl border border-[#E6DDD0] p-5">
-                <h2 className="font-serif font-bold text-base mb-1 flex items-center gap-1.5">
-                  <Smartphone className="w-4 h-4 text-[#8C4A27]" /> Dispositivos y Sistemas
-                </h2>
-                <p className="text-xs text-[#6B5F52] mb-4">Cómo abren los enlaces tus lectores</p>
-                {analytics?.byDevice.length ? (
-                  <div className="space-y-4">
-                    <div className="space-y-2.5">
-                      {analytics.byDevice.map((item) => (
-                        <div key={item.label}>
-                          <div className="flex justify-between text-xs mb-1">
-                            <span className="font-medium">{item.label}</span>
-                            <span className="text-[#6B5F52]">
-                              {item.count} ({item.pct}%)
-                            </span>
-                          </div>
-                          <div className="h-2 rounded-full bg-[#F1EAE0] overflow-hidden">
-                            <div
-                              className="h-full bg-[#2B547E] rounded-full"
-                              style={{ width: `${item.pct}%` }}
-                            />
-                          </div>
-                        </div>
+              <section className="lg:col-span-2 bg-white rounded-2xl border border-[#E6DDD0] p-5 overflow-x-auto">
+                <h2 className="font-serif font-bold text-base mb-3">Rendimiento por entrega</h2>
+                {analytics?.byChapter.length ? (
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[#EFE7DB] text-[#6B5F52]">
+                        <th className="py-2 pr-3">Entrega</th>
+                        <th className="py-2 px-2">Vistas</th>
+                        <th className="py-2 px-2">Únicos</th>
+                        <th className="py-2 px-2">Tiempo</th>
+                        <th className="py-2 px-2">Scroll</th>
+                        <th className="py-2 pl-2">Completaron</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {analytics.byChapter.map((row) => (
+                        <tr key={row.entrega_num} className="border-b border-[#F6F1E9]">
+                          <td className="py-2.5 pr-3 font-medium">
+                            #{row.entrega_num} · {row.title}
+                          </td>
+                          <td className="py-2.5 px-2">{row.views}</td>
+                          <td className="py-2.5 px-2">{row.uniqueVisitors}</td>
+                          <td className="py-2.5 px-2">{formatDuration(row.avgDurationSec)}</td>
+                          <td className="py-2.5 px-2">{row.avgScrollPct}%</td>
+                          <td className="py-2.5 pl-2 font-semibold text-emerald-700">
+                            {row.completionRate}%
+                          </td>
+                        </tr>
                       ))}
-                    </div>
-                    <div className="pt-3 border-t border-[#F1EAE0] flex flex-wrap gap-1.5">
-                      {analytics.byOS.map((os) => (
-                        <span
-                          key={os.label}
-                          className="text-[11px] px-2.5 py-1 rounded-full bg-[#F3EDE3] text-[#4C3E32]"
-                        >
-                          {os.label}: {os.count} ({os.pct}%)
-                        </span>
-                      ))}
-                    </div>
-                  </div>
+                    </tbody>
+                  </table>
                 ) : (
-                  <p className="text-xs text-[#6B5F52] italic">Sin datos de dispositivos aún.</p>
+                  <p className="text-xs text-[#6B5F52] italic">
+                    Aún no hay lecturas registradas en el periodo seleccionado.
+                  </p>
                 )}
               </section>
             </div>
 
-            {/* Rendimiento por entrega */}
-            <section className="bg-white rounded-2xl border border-[#E6DDD0] p-5 overflow-x-auto">
-              <h2 className="font-serif font-bold text-base mb-3">Rendimiento por entrega</h2>
-              {analytics?.byChapter.length ? (
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-[#EFE7DB] text-[#6B5F52]">
-                      <th className="py-2 pr-3">Entrega</th>
-                      <th className="py-2 px-2">Vistas</th>
-                      <th className="py-2 px-2">Únicos</th>
-                      <th className="py-2 px-2">Tiempo prom.</th>
-                      <th className="py-2 px-2">Scroll prom.</th>
-                      <th className="py-2 pl-2">Completaron (≥85%)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {analytics.byChapter.map((row) => (
-                      <tr key={row.entrega_num} className="border-b border-[#F6F1E9]">
-                        <td className="py-2.5 pr-3 font-medium">
-                          #{row.entrega_num} · {row.title}
-                        </td>
-                        <td className="py-2.5 px-2">{row.views}</td>
-                        <td className="py-2.5 px-2">{row.uniqueVisitors}</td>
-                        <td className="py-2.5 px-2">{formatDuration(row.avgDurationSec)}</td>
-                        <td className="py-2.5 px-2">{row.avgScrollPct}%</td>
-                        <td className="py-2.5 pl-2 font-semibold text-emerald-700">
-                          {row.completionRate}%
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              ) : (
-                <p className="text-xs text-[#6B5F52] italic">
-                  Aún no hay lecturas registradas en el periodo seleccionado.
-                </p>
-              )}
-            </section>
-
-            {/* Últimas 50 visitas en tiempo real */}
+            {/* Últimas 50 visitas */}
             <section className="bg-white rounded-2xl border border-[#E6DDD0] p-5 overflow-x-auto">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <div>
-                  <h2 className="font-serif font-bold text-base">Últimas visitas registradas</h2>
-                  <p className="text-xs text-[#6B5F52]">
-                    Detalle de las sesiones más recientes (máximo 50)
-                  </p>
+                  <h2 className="font-serif font-bold text-base">Registro reciente en tiempo real</h2>
+                  <p className="text-xs text-[#6B5F52]">Últimas 50 sesiones registradas</p>
                 </div>
                 {dbConnected && (analytics?.recentVisits.length ?? 0) > 0 && (
                   <button
-                    onClick={handleClearVisits}
+                    onClick={() => handleClearVisits("all")}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-red-700 bg-red-50 hover:bg-red-100"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    Limpiar visitas de prueba
+                    Reiniciar todo el histórico
                   </button>
                 )}
               </div>
@@ -890,6 +1102,11 @@ export default function AdminDashboard() {
                         <tr key={v.id} className="border-b border-[#F6F1E9]">
                           <td className="py-2 pr-3 whitespace-nowrap text-[#6B5F52]">
                             {formatShortDate(v.created_at)}
+                            {v.is_demo && (
+                              <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                                demo
+                              </span>
+                            )}
                           </td>
                           <td className="py-2 px-2 font-medium whitespace-nowrap">
                             Entrega {v.entrega_num ?? 1}
@@ -927,316 +1144,471 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* ==================== PESTAÑA 2: ENTREGAS (CMS) ==================== */}
+        {/* ==================== PESTAÑA 2: ENTREGAS, COMENTARIOS Y SUSCRIPTORES ==================== */}
         {tab === "entregas" && (
           <div className="space-y-5">
-            {editingChapter ? (
-              <form
-                onSubmit={handleSaveChapter}
-                className="bg-white rounded-2xl border border-[#E6DDD0] p-5 sm:p-6 space-y-4"
+            {/* Sub-pestañas */}
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={() => setContentSubTab("capitulos")}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
+                  contentSubTab === "capitulos"
+                    ? "bg-[#8C4A27] text-white"
+                    : "bg-white border border-[#E6DDD0] text-[#4C3E32]"
+                }`}
               >
-                <div className="flex items-center justify-between pb-3 border-b border-[#EFE7DB]">
-                  <h2 className="font-serif text-xl font-bold">
-                    Editando Entrega {editingChapter.entrega_num}
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => setEditingChapter(null)}
-                    className="text-xs text-[#6B5F52] hover:underline"
-                  >
-                    Cancelar
-                  </button>
-                </div>
+                Entregas ({chapters.length})
+              </button>
+              <button
+                onClick={() => setContentSubTab("comentarios")}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
+                  contentSubTab === "comentarios"
+                    ? "bg-[#8C4A27] text-white"
+                    : "bg-white border border-[#E6DDD0] text-[#4C3E32]"
+                }`}
+              >
+                Moderar comentarios ({comments.length})
+              </button>
+              <button
+                onClick={() => setContentSubTab("suscriptores")}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
+                  contentSubTab === "suscriptores"
+                    ? "bg-[#8C4A27] text-white"
+                    : "bg-white border border-[#E6DDD0] text-[#4C3E32]"
+                }`}
+              >
+                Suscriptores de martes ({subscribers.length})
+              </button>
+            </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">N.º Entrega</label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={editingChapter.entrega_num}
-                      onChange={(e) =>
-                        setEditingChapter({ ...editingChapter, entrega_num: Number(e.target.value) })
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">N.º Libro</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={9}
-                      value={editingChapter.book_num}
-                      onChange={(e) =>
-                        setEditingChapter({ ...editingChapter, book_num: Number(e.target.value) })
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">Título del libro</label>
-                    <input
-                      type="text"
-                      value={editingChapter.book_title}
-                      onChange={(e) =>
-                        setEditingChapter({ ...editingChapter, book_title: e.target.value })
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">Estado</label>
-                    <select
-                      value={editingChapter.status}
-                      onChange={(e) =>
-                        setEditingChapter({
-                          ...editingChapter,
-                          status: e.target.value === "publicada" ? "publicada" : "proximamente",
-                        })
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
+            {contentSubTab === "capitulos" &&
+              (editingChapter ? (
+                <form
+                  onSubmit={handleSaveChapter}
+                  className="bg-white rounded-2xl border border-[#E6DDD0] p-5 sm:p-6 space-y-4"
+                >
+                  <div className="flex items-center justify-between pb-3 border-b border-[#EFE7DB]">
+                    <h2 className="font-serif text-xl font-bold">
+                      Editando Entrega {editingChapter.entrega_num}
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setEditingChapter(null)}
+                      className="text-xs text-[#6B5F52] hover:underline"
                     >
-                      <option value="publicada">Publicada (visible)</option>
-                      <option value="proximamente">Próximamente (oculta)</option>
-                    </select>
+                      Cancelar
+                    </button>
                   </div>
-                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">Título de la entrega</label>
-                    <input
-                      type="text"
-                      required
-                      value={editingChapter.title}
-                      onChange={(e) =>
-                        setEditingChapter({ ...editingChapter, title: e.target.value })
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">
-                      Etiqueta de capítulo y fecha
-                    </label>
-                    <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">N.º Entrega</label>
                       <input
-                        type="text"
-                        placeholder="Ej. Capítulo 1 · La salida"
-                        value={editingChapter.chapter_label}
+                        type="number"
+                        min={1}
+                        value={editingChapter.entrega_num}
                         onChange={(e) =>
-                          setEditingChapter({ ...editingChapter, chapter_label: e.target.value })
+                          setEditingChapter({ ...editingChapter, entrega_num: Number(e.target.value) })
                         }
                         className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
                       />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">N.º Libro</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={9}
+                        value={editingChapter.book_num}
+                        onChange={(e) =>
+                          setEditingChapter({ ...editingChapter, book_num: Number(e.target.value) })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Título del libro</label>
                       <input
                         type="text"
-                        placeholder="Ej. Martes 15 de diciembre"
-                        value={editingChapter.publish_date}
+                        value={editingChapter.book_title}
                         onChange={(e) =>
-                          setEditingChapter({ ...editingChapter, publish_date: e.target.value })
+                          setEditingChapter({ ...editingChapter, book_title: e.target.value })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Estado</label>
+                      <select
+                        value={editingChapter.status}
+                        onChange={(e) =>
+                          setEditingChapter({
+                            ...editingChapter,
+                            status: e.target.value === "publicada" ? "publicada" : "proximamente",
+                          })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
+                      >
+                        <option value="publicada">Publicada (visible)</option>
+                        <option value="proximamente">Próximamente (oculta)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Título de la entrega</label>
+                      <input
+                        type="text"
+                        required
+                        value={editingChapter.title}
+                        onChange={(e) =>
+                          setEditingChapter({ ...editingChapter, title: e.target.value })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">
+                        Etiqueta de capítulo y fecha
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          placeholder="Ej. Capítulo 1 · La salida"
+                          value={editingChapter.chapter_label}
+                          onChange={(e) =>
+                            setEditingChapter({ ...editingChapter, chapter_label: e.target.value })
+                          }
+                          className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Ej. Martes 15 de diciembre"
+                          value={editingChapter.publish_date}
+                          onChange={(e) =>
+                            setEditingChapter({ ...editingChapter, publish_date: e.target.value })
+                          }
+                          className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">Subtítulo / Extracto</label>
+                    <input
+                      type="text"
+                      value={editingChapter.subtitle}
+                      onChange={(e) =>
+                        setEditingChapter({ ...editingChapter, subtitle: e.target.value })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Epígrafe de la libreta</label>
+                      <input
+                        type="text"
+                        value={editingChapter.epigraph}
+                        onChange={(e) =>
+                          setEditingChapter({ ...editingChapter, epigraph: e.target.value })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Cita destacada (WhatsApp)</label>
+                      <input
+                        type="text"
+                        value={editingChapter.quote}
+                        onChange={(e) =>
+                          setEditingChapter({ ...editingChapter, quote: e.target.value })
                         }
                         className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
                       />
                     </div>
                   </div>
-                </div>
 
-                <div>
-                  <label className="block text-xs font-semibold mb-1">Subtítulo / Extracto</label>
-                  <input
-                    type="text"
-                    value={editingChapter.subtitle}
-                    onChange={(e) =>
-                      setEditingChapter({ ...editingChapter, subtitle: e.target.value })
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">Epígrafe de la libreta</label>
-                    <input
-                      type="text"
-                      value={editingChapter.epigraph}
-                      onChange={(e) =>
-                        setEditingChapter({ ...editingChapter, epigraph: e.target.value })
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">Cita destacada (WhatsApp)</label>
-                    <input
-                      type="text"
-                      value={editingChapter.quote}
-                      onChange={(e) =>
-                        setEditingChapter({ ...editingChapter, quote: e.target.value })
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold mb-1">
-                    Nota breve introductoria (En la entrega anterior...)
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={editingChapter.intro_note}
-                    onChange={(e) =>
-                      setEditingChapter({ ...editingChapter, intro_note: e.target.value })
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold mb-1">
-                    Texto completo del capítulo (separa párrafos con línea en blanco; usa ### para subtítulos)
-                  </label>
-                  <textarea
-                    rows={16}
-                    value={editingChapter.body}
-                    onChange={(e) =>
-                      setEditingChapter({ ...editingChapter, body: e.target.value })
-                    }
-                    className="w-full px-3.5 py-3 rounded-xl border border-[#DFD4C3] font-serif text-sm leading-relaxed"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold mb-1">
-                      Pregunta de «La libreta abierta»
+                      Nota introductoria (En la entrega anterior...)
                     </label>
                     <textarea
                       rows={2}
-                      value={editingChapter.question}
+                      value={editingChapter.intro_note}
                       onChange={(e) =>
-                        setEditingChapter({ ...editingChapter, question: e.target.value })
+                        setEditingChapter({ ...editingChapter, intro_note: e.target.value })
                       }
                       className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
                     />
                   </div>
+
                   <div>
                     <label className="block text-xs font-semibold mb-1">
-                      Adelanto de la próxima semana
+                      Texto completo del capítulo (separa párrafos con línea en blanco; usa ### para subtítulos)
                     </label>
                     <textarea
-                      rows={2}
-                      value={editingChapter.next_teaser}
+                      rows={16}
+                      value={editingChapter.body}
                       onChange={(e) =>
-                        setEditingChapter({ ...editingChapter, next_teaser: e.target.value })
+                        setEditingChapter({ ...editingChapter, body: e.target.value })
                       }
-                      className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+                      className="w-full px-3.5 py-3 rounded-xl border border-[#DFD4C3] font-serif text-sm leading-relaxed"
                     />
                   </div>
-                </div>
 
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setEditingChapter(null)}
-                    className="px-4 py-2 rounded-xl text-sm border border-[#DFD4C3]"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={savingChapter}
-                    className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-semibold bg-[#8C4A27] text-white hover:bg-[#733B1E]"
-                  >
-                    <Save className="w-4 h-4" />
-                    {savingChapter ? "Guardando..." : "Guardar entrega"}
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <div className="bg-white rounded-2xl border border-[#E6DDD0] p-5">
-                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                  <div>
-                    <h2 className="font-serif font-bold text-lg">Gestor de entregas</h2>
-                    <p className="text-xs text-[#6B5F52]">
-                      Las 14 entregas de Baudilio ya están precargadas. Cada martes pulsa «Publicar».
-                    </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">
+                        Pregunta de «La libreta abierta»
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={editingChapter.question}
+                        onChange={(e) =>
+                          setEditingChapter({ ...editingChapter, question: e.target.value })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">
+                        Adelanto de la próxima semana
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={editingChapter.next_teaser}
+                        onChange={(e) =>
+                          setEditingChapter({ ...editingChapter, next_teaser: e.target.value })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+                      />
+                    </div>
                   </div>
-                  <button
-                    onClick={handleCreateNewChapter}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-[#8C4A27] text-white hover:bg-[#733B1E]"
-                  >
-                    <Plus className="w-4 h-4" />
-                    Nueva entrega (Libro 2+)
-                  </button>
-                </div>
 
-                <div className="divide-y divide-[#F2EAE0]">
-                  {chapters.map((ch) => {
-                    const isPub = ch.status === "publicada";
-                    return (
-                      <div
-                        key={ch.entrega_num}
-                        className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2 mb-0.5">
-                            <span className="text-xs font-bold text-[#8C4A27]">
-                              Entrega {ch.entrega_num}
-                            </span>
-                            <span className="text-xs text-[#6B5F52]">
-                              Libro {ch.book_num} · {ch.chapter_label}
-                            </span>
-                            <span
-                              className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingChapter(null)}
+                      className="px-4 py-2 rounded-xl text-sm border border-[#DFD4C3]"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingChapter}
+                      className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-semibold bg-[#8C4A27] text-white hover:bg-[#733B1E]"
+                    >
+                      <Save className="w-4 h-4" />
+                      {savingChapter ? "Guardando..." : "Guardar entrega"}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="bg-white rounded-2xl border border-[#E6DDD0] p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                    <div>
+                      <h2 className="font-serif font-bold text-lg">Gestor de entregas</h2>
+                      <p className="text-xs text-[#6B5F52]">
+                        Las 14 entregas de Baudilio ya están precargadas. Cada martes pulsa «Publicar ahora».
+                      </p>
+                    </div>
+                    <button
+                      onClick={handleCreateNewChapter}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-[#8C4A27] text-white hover:bg-[#733B1E]"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Nueva entrega (Libro 2+)
+                    </button>
+                  </div>
+
+                  <div className="divide-y divide-[#F2EAE0]">
+                    {chapters.map((ch) => {
+                      const isPub = ch.status === "publicada";
+                      return (
+                        <div
+                          key={ch.entrega_num}
+                          className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2 mb-0.5">
+                              <span className="text-xs font-bold text-[#8C4A27]">
+                                Entrega {ch.entrega_num}
+                              </span>
+                              <span className="text-xs text-[#6B5F52]">
+                                Libro {ch.book_num} · {ch.chapter_label}
+                              </span>
+                              <span
+                                className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+                                  isPub
+                                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                    : "bg-[#F3EDE3] text-[#6B5F52]"
+                                }`}
+                              >
+                                {isPub ? "Publicada" : "Próximamente"}
+                              </span>
+                            </div>
+                            <p className="font-serif font-semibold text-sm truncate">{ch.title}</p>
+                            <p className="text-xs text-[#6B5F52]">
+                              {ch.publish_date} · {ch.reading_minutes} min
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              onClick={() => handleToggleStatus(ch)}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
                                 isPub
-                                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                                  : "bg-[#F3EDE3] text-[#6B5F52]"
+                                  ? "bg-[#F3EDE3] text-[#4C3E32] hover:bg-[#E7DDD0]"
+                                  : "bg-emerald-700 text-white hover:bg-emerald-800"
                               }`}
                             >
-                              {isPub ? "Publicada" : "Próximamente"}
+                              {isPub ? "Ocultar" : "Publicar ahora"}
+                            </button>
+                            <button
+                              onClick={() => setEditingChapter(ch)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium border border-[#DFD4C3] hover:bg-[#FAF7F2]"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              Editar
+                            </button>
+                            {ch.entrega_num > 14 && (
+                              <button
+                                onClick={() => handleDeleteChapter(ch.entrega_num)}
+                                className="p-1.5 rounded-lg text-red-600 hover:bg-red-50"
+                                title="Eliminar"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+
+            {contentSubTab === "comentarios" && (
+              <div className="bg-white rounded-2xl border border-[#E6DDD0] p-5">
+                <h2 className="font-serif font-bold text-lg mb-1">
+                  Moderación de comentarios («La libreta abierta»)
+                </h2>
+                <p className="text-xs text-[#6B5F52] mb-4">
+                  Los comentarios se publican automáticamente para dar agilidad a tus lectores; aquí puedes ocultar o eliminar cualquiera.
+                </p>
+
+                {comments.length === 0 ? (
+                  <p className="text-xs text-[#6B5F52] italic">
+                    Aún no hay comentarios de lectores registrados.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#F2EAE0]">
+                    {comments.map((c) => (
+                      <div key={c.id} className="py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-bold text-[#1F1D1A]">{c.author_name}</span>
+                            <span className="text-[#8C4A27] font-semibold">Entrega {c.entrega_num}</span>
+                            <span className="text-[#6B5F52]">{formatShortDate(c.created_at)}</span>
+                            <span
+                              className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+                                c.status === "aprobado"
+                                  ? "bg-emerald-50 text-emerald-700"
+                                  : "bg-amber-50 text-amber-800"
+                              }`}
+                            >
+                              {c.status === "aprobado" ? "Visible" : "Oculto"}
                             </span>
                           </div>
-                          <p className="font-serif font-semibold text-sm truncate">{ch.title}</p>
-                          <p className="text-xs text-[#6B5F52]">
-                            {ch.publish_date} · {ch.reading_minutes} min
-                          </p>
+                          <p className="text-sm text-[#3E332A]">{c.message}</p>
                         </div>
-
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-2 shrink-0">
                           <button
-                            onClick={() => handleToggleStatus(ch)}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-                              isPub
-                                ? "bg-[#F3EDE3] text-[#4C3E32] hover:bg-[#E7DDD0]"
-                                : "bg-emerald-700 text-white hover:bg-emerald-800"
-                            }`}
+                            onClick={() => handleToggleCommentStatus(c)}
+                            className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[#F3EDE3] text-[#4C3E32]"
                           >
-                            {isPub ? "Ocultar" : "Publicar ahora"}
+                            {c.status === "aprobado" ? "Ocultar" : "Aprobar"}
                           </button>
                           <button
-                            onClick={() => setEditingChapter(ch)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium border border-[#DFD4C3] hover:bg-[#FAF7F2]"
+                            onClick={() => handleDeleteComment(c.id)}
+                            className="p-1.5 rounded-lg text-red-600 hover:bg-red-50"
+                            title="Eliminar comentario"
                           >
-                            <Edit3 className="w-3.5 h-3.5" />
-                            Editar
+                            <Trash2 className="w-4 h-4" />
                           </button>
-                          {ch.entrega_num > 14 && (
-                            <button
-                              onClick={() => handleDeleteChapter(ch.entrega_num)}
-                              className="p-1.5 rounded-lg text-red-600 hover:bg-red-50"
-                              title="Eliminar"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
                         </div>
                       </div>
-                    );
-                  })}
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {contentSubTab === "suscriptores" && (
+              <div className="bg-white rounded-2xl border border-[#E6DDD0] p-5 overflow-x-auto">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <div>
+                    <h2 className="font-serif font-bold text-lg">Suscriptores para los martes</h2>
+                    <p className="text-xs text-[#6B5F52]">
+                      Lectores que dejaron su correo o WhatsApp para recibir cada entrega nueva
+                    </p>
+                  </div>
+                  <a
+                    href="/api/admin/comments?format=subscribers_csv"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1F1D1A] text-white"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Exportar CSV
+                  </a>
                 </div>
+
+                {subscribers.length === 0 ? (
+                  <p className="text-xs text-[#6B5F52] italic">
+                    Aún no hay suscriptores registrados.
+                  </p>
+                ) : (
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[#EFE7DB] text-[#6B5F52]">
+                        <th className="py-2 pr-3">Fecha</th>
+                        <th className="py-2 px-2">Nombre</th>
+                        <th className="py-2 px-2">Canal</th>
+                        <th className="py-2 px-2">Contacto</th>
+                        <th className="py-2 px-2">Desde</th>
+                        <th className="py-2 pl-2 text-right">Acción</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {subscribers.map((s) => (
+                        <tr key={s.id} className="border-b border-[#F6F1E9]">
+                          <td className="py-2 pr-3 text-[#6B5F52] whitespace-nowrap">
+                            {formatShortDate(s.created_at)}
+                          </td>
+                          <td className="py-2 px-2 font-medium">{s.name || "—"}</td>
+                          <td className="py-2 px-2 uppercase text-[11px] font-semibold text-[#8C4A27]">
+                            {s.contact_type}
+                          </td>
+                          <td className="py-2 px-2 font-mono">{s.contact}</td>
+                          <td className="py-2 px-2">
+                            {s.source_entrega ? `Entrega ${s.source_entrega}` : "—"}
+                          </td>
+                          <td className="py-2 pl-2 text-right">
+                            <button
+                              onClick={() => handleDeleteSubscriber(s.id)}
+                              className="p-1 text-red-600 hover:bg-red-50 rounded"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
               </div>
             )}
           </div>
@@ -1364,147 +1736,214 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* ==================== PESTAÑA 4: AJUSTES Y NEGOCIO ==================== */}
+        {/* ==================== PESTAÑA 4: NEGOCIO, GA4 Y RESPALDO ==================== */}
         {tab === "ajustes" && settings && (
-          <form
-            onSubmit={handleSaveSettings}
-            className="bg-white rounded-2xl border border-[#E6DDD0] p-5 sm:p-6 space-y-5"
-          >
-            <div>
-              <h2 className="font-serif font-bold text-lg">Negocio, WhatsApp y Configuración</h2>
-              <p className="text-xs text-[#6B5F52]">
-                Personaliza el horario, tu número de WhatsApp para respuestas, los enlaces de Editorial Arjé y tu PIN.
-              </p>
-            </div>
+          <div className="space-y-5">
+            <form
+              onSubmit={handleSaveSettings}
+              className="bg-white rounded-2xl border border-[#E6DDD0] p-5 sm:p-6 space-y-5"
+            >
+              <div>
+                <h2 className="font-serif font-bold text-lg">
+                  Negocio, Pasarela, WhatsApp y Google Analytics 4
+                </h2>
+                <p className="text-xs text-[#6B5F52]">
+                  Configura tu tienda externa, tu contacto de WhatsApp, el ID opcional de GA4 y el PIN de acceso.
+                </p>
+              </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold mb-1">Título del sitio</label>
-                <input
-                  type="text"
-                  value={settings.site_title}
-                  onChange={(e) => setSettings({ ...settings, site_title: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Título del sitio</label>
+                  <input
+                    type="text"
+                    value={settings.site_title}
+                    onChange={(e) => setSettings({ ...settings, site_title: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Nombre del autor</label>
+                  <input
+                    type="text"
+                    value={settings.author_name}
+                    onChange={(e) => setSettings({ ...settings, author_name: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1">Nombre del autor</label>
-                <input
-                  type="text"
-                  value={settings.author_name}
-                  onChange={(e) => setSettings({ ...settings, author_name: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
-                />
-              </div>
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold mb-1">Texto del banner de horario</label>
-                <input
-                  type="text"
-                  value={settings.schedule_banner}
-                  onChange={(e) => setSettings({ ...settings, schedule_banner: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Texto del banner de horario</label>
+                  <input
+                    type="text"
+                    value={settings.schedule_banner}
+                    onChange={(e) => setSettings({ ...settings, schedule_banner: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">
+                    WhatsApp del autor para respuestas (ej. 502XXXXXXXX)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="50212345678"
+                    value={settings.whatsapp_number}
+                    onChange={(e) => setSettings({ ...settings, whatsapp_number: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">
+                    Enlace opcional a Grupo o Canal de avisos en WhatsApp
+                  </label>
+                  <input
+                    type="url"
+                    placeholder="https://whatsapp.com/channel/..."
+                    value={settings.whatsapp_group_url}
+                    onChange={(e) =>
+                      setSettings({ ...settings, whatsapp_group_url: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">
+                    ID de Google Analytics 4 opcional (doble medición)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="G-XXXXXXXXXX"
+                    value={settings.ga4_id}
+                    onChange={(e) => setSettings({ ...settings, ga4_id: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#E6DDD0] space-y-3">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.store_enabled}
+                    onChange={(e) => setSettings({ ...settings, store_enabled: e.target.checked })}
+                  />
+                  Mostrar tarjeta de Edición completa / Editorial Arjé al pie de cada entrega
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input
+                    type="text"
+                    placeholder="Título de la oferta"
+                    value={settings.store_title}
+                    onChange={(e) => setSettings({ ...settings, store_title: e.target.value })}
+                    className="px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
+                  />
+                  <input
+                    type="text"
+                    placeholder="URL de Payhip / Amazon KDP"
+                    value={settings.store_url}
+                    onChange={(e) => setSettings({ ...settings, store_url: e.target.value })}
+                    className="px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Precio visible (ej. US$4.99)"
+                    value={settings.store_price}
+                    onChange={(e) => setSettings({ ...settings, store_price: e.target.value })}
+                    className="px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
+                  />
+                </div>
+
+                <textarea
+                  rows={2}
+                  placeholder="Descripción de la tarjeta de tienda"
+                  value={settings.store_description}
+                  onChange={(e) => setSettings({ ...settings, store_description: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1">
-                  Número de WhatsApp del autor (con código de país, ej. 502XXXXXXXX)
+
+              <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#E6DDD0] space-y-3">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.promo_enabled}
+                    onChange={(e) => setSettings({ ...settings, promo_enabled: e.target.checked })}
+                  />
+                  Activar aviso temporal de promoción o descuento en el encabezado
                 </label>
                 <input
                   type="text"
-                  placeholder="50212345678"
-                  value={settings.whatsapp_number}
-                  onChange={(e) => setSettings({ ...settings, whatsapp_number: e.target.value })}
+                  value={settings.promo_text}
+                  onChange={(e) => setSettings({ ...settings, promo_text: e.target.value })}
+                  placeholder="Ej. Descuento de lanzamiento esta semana en Payhip"
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
+                />
+              </div>
+
+              <div className="max-w-xs">
+                <label className="block text-xs font-semibold mb-1">
+                  Cambiar PIN administrativo (dejar vacío para conservar el actual)
+                </label>
+                <input
+                  type="password"
+                  value={newPin}
+                  onChange={(e) => setNewPin(e.target.value)}
+                  placeholder="Nuevo PIN (mínimo 4 caracteres)"
                   className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
                 />
               </div>
-            </div>
 
-            <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#E6DDD0] space-y-3">
-              <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={settings.store_enabled}
-                  onChange={(e) => setSettings({ ...settings, store_enabled: e.target.checked })}
-                />
-                Mostrar tarjeta de tienda / Editorial Arjé al pie de cada entrega
-              </label>
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-[#8C4A27] text-white hover:bg-[#733B1E]"
+              >
+                <Save className="w-4 h-4" />
+                {savingSettings ? "Guardando..." : "Guardar ajustes"}
+              </button>
+            </form>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {/* Copia de seguridad JSON */}
+            <section className="bg-white rounded-2xl border border-[#E6DDD0] p-5 sm:p-6">
+              <h2 className="font-serif font-bold text-lg mb-1">
+                Copia de seguridad (Exportar / Importar JSON)
+              </h2>
+              <p className="text-xs text-[#6B5F52] mb-4">
+                Descarga en un solo archivo JSON todas tus entregas (Libro 1 y futuros libros) junto con tu configuración editorial, o restaura un respaldo previo.
+              </p>
+              <div className="flex flex-wrap gap-3">
+                <a
+                  href="/api/admin/backup"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-[#1F1D1A] text-white"
+                >
+                  <Download className="w-4 h-4" />
+                  Exportar respaldo JSON
+                </a>
+                <button
+                  type="button"
+                  onClick={() => backupInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-[#F3EDE3] text-[#4C3E32] hover:bg-[#E8DEC9]"
+                >
+                  <Upload className="w-4 h-4" />
+                  Importar respaldo JSON
+                </button>
                 <input
-                  type="text"
-                  placeholder="Título de la oferta"
-                  value={settings.store_title}
-                  onChange={(e) => setSettings({ ...settings, store_title: e.target.value })}
-                  className="px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
-                />
-                <input
-                  type="text"
-                  placeholder="URL de Payhip / Amazon KDP"
-                  value={settings.store_url}
-                  onChange={(e) => setSettings({ ...settings, store_url: e.target.value })}
-                  className="px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
-                />
-                <input
-                  type="text"
-                  placeholder="Precio visible (ej. US$4.99)"
-                  value={settings.store_price}
-                  onChange={(e) => setSettings({ ...settings, store_price: e.target.value })}
-                  className="px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
+                  ref={backupInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={handleImportBackup}
+                  className="hidden"
                 />
               </div>
-
-              <textarea
-                rows={2}
-                placeholder="Descripción de la tarjeta de tienda"
-                value={settings.store_description}
-                onChange={(e) => setSettings({ ...settings, store_description: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
-              />
-            </div>
-
-            <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#E6DDD0] space-y-3">
-              <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={settings.promo_enabled}
-                  onChange={(e) => setSettings({ ...settings, promo_enabled: e.target.checked })}
-                />
-                Activar aviso temporal de promoción en el encabezado
-              </label>
-              <input
-                type="text"
-                value={settings.promo_text}
-                onChange={(e) => setSettings({ ...settings, promo_text: e.target.value })}
-                placeholder="Texto del aviso promocional"
-                className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
-              />
-            </div>
-
-            <div className="max-w-xs">
-              <label className="block text-xs font-semibold mb-1">
-                Cambiar PIN administrativo (dejar vacío para conservar el actual)
-              </label>
-              <input
-                type="password"
-                value={newPin}
-                onChange={(e) => setNewPin(e.target.value)}
-                placeholder="Nuevo PIN (mínimo 4 caracteres)"
-                className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={savingSettings}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-[#8C4A27] text-white hover:bg-[#733B1E]"
-            >
-              <Save className="w-4 h-4" />
-              {savingSettings ? "Guardando..." : "Guardar ajustes"}
-            </button>
-          </form>
+            </section>
+          </div>
         )}
       </main>
     </div>

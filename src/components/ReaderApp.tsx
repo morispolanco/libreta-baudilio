@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  Bell,
   BookOpen,
   Calendar,
   Check,
@@ -12,17 +13,30 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  Heart,
   Library,
+  Lightbulb,
   Lock,
+  Mail,
   Menu,
   MessageCircle,
+  MessageSquare,
   Moon,
+  Send,
   Share2,
+  Sparkles,
   Sun,
   X,
 } from "lucide-react";
-import { Chapter, SiteSettings } from "@/types";
+import {
+  Chapter,
+  CommentRow,
+  ReactionCounts,
+  ReactionType,
+  SiteSettings,
+} from "@/types";
 import { SERIES_ROADMAP } from "@/data/series-roadmap";
+import GoogleAnalytics from "@/components/GoogleAnalytics";
 
 type ThemeMode = "papel" | "sepia" | "noche";
 
@@ -50,6 +64,17 @@ function createSessionId(): string {
   return `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function formatCommentDate(iso: string): string {
+  try {
+    return new Date(iso).toLocaleDateString("es-GT", {
+      day: "numeric",
+      month: "short",
+    });
+  } catch {
+    return "";
+  }
+}
+
 export default function ReaderApp({
   chapters,
   settings,
@@ -63,6 +88,27 @@ export default function ReaderApp({
   const [indexOpen, setIndexOpen] = useState<boolean>(false);
   const [seriesOpen, setSeriesOpen] = useState<boolean>(false);
   const [copied, setCopied] = useState<boolean>(false);
+
+  // Participación: comentarios y reacciones reales
+  const [comments, setComments] = useState<CommentRow[]>([]);
+  const [reactions, setReactions] = useState<ReactionCounts>({
+    me_llego: 0,
+    buen_consejo: 0,
+    esperando_martes: 0,
+  });
+  const [myReactions, setMyReactions] = useState<ReactionType[]>([]);
+  const [commentAuthor, setCommentAuthor] = useState("");
+  const [commentMessage, setCommentMessage] = useState("");
+  const [commentSubmitting, setCommentSubmitting] = useState(false);
+  const [commentFeedback, setCommentFeedback] = useState("");
+  const [engageDbReady, setEngageDbReady] = useState(true);
+
+  // Suscripción de recordatorio semanal
+  const [subType, setSubType] = useState<"email" | "whatsapp">("email");
+  const [subName, setSubName] = useState("");
+  const [subContact, setSubContact] = useState("");
+  const [subSubmitting, setSubSubmitting] = useState(false);
+  const [subFeedback, setSubFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Acceso discreto a /admin: 5 toques rápidos en el título
   const tapCountRef = useRef<number>(0);
@@ -92,6 +138,8 @@ export default function ReaderApp({
       if (savedSize >= 15 && savedSize <= 26) {
         setFontSize(savedSize);
       }
+      const savedReaderName = localStorage.getItem("baudilio_reader_name");
+      if (savedReaderName) setCommentAuthor(savedReaderName);
     } catch {
       // ignore
     }
@@ -156,6 +204,22 @@ export default function ReaderApp({
     [chapters]
   );
 
+  // Cargar comentarios y reacciones de la entrega actual
+  useEffect(() => {
+    if (!currentChapter || currentChapter.status !== "publicada") return;
+    const vid = getOrCreateVisitorId();
+    setCommentFeedback("");
+    fetch(`/api/engage?entrega=${currentChapter.entrega_num}&visitor_id=${encodeURIComponent(vid)}`)
+      .then((r) => r.json())
+      .then((d) => {
+        setComments(Array.isArray(d.comments) ? d.comments : []);
+        if (d.reactions) setReactions(d.reactions);
+        setMyReactions(Array.isArray(d.myReactions) ? d.myReactions : []);
+        setEngageDbReady(Boolean(d.dbConnected));
+      })
+      .catch(() => {});
+  }, [currentChapter]);
+
   // Capturar parámetros UTM y referrer al entrar
   useEffect(() => {
     try {
@@ -170,7 +234,6 @@ export default function ReaderApp({
       if (r && !sessionStorage.getItem("b_referrer")) sessionStorage.setItem("b_referrer", r);
       utmRef.current = { source: s, medium: m, campaign: c, referrer: r };
 
-      // Permitir ?entrega=N también en la raíz
       const entregaParam = params.get("entrega");
       if (entregaParam && !Number.isNaN(Number(entregaParam))) {
         const num = Number(entregaParam);
@@ -237,17 +300,14 @@ export default function ReaderApp({
     clickedReplyRef.current = false;
     setScrollPct(0);
 
-    // Registro inicial inmediato
     sendTrack(false);
 
-    // Contador de segundos activos (pausa cuando el lector cambia de pestaña)
     const secInterval = setInterval(() => {
       if (document.visibilityState === "visible") {
         activeSecondsRef.current += 1;
       }
     }, 1000);
 
-    // Envío periódico cada 15 segundos
     const pingInterval = setInterval(() => {
       if (document.visibilityState === "visible") {
         sendTrack(false);
@@ -303,6 +363,91 @@ export default function ReaderApp({
     }
   };
 
+  const handleToggleReaction = async (reactionType: ReactionType) => {
+    if (!currentChapter) return;
+    const vid = getOrCreateVisitorId();
+    const res = await fetch("/api/engage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "reaction",
+        entrega_num: currentChapter.entrega_num,
+        visitor_id: vid,
+        reaction_type: reactionType,
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.reactions) setReactions(data.reactions);
+      if (Array.isArray(data.myReactions)) setMyReactions(data.myReactions);
+    }
+  };
+
+  const handleSubmitComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentChapter) return;
+    setCommentSubmitting(true);
+    setCommentFeedback("");
+    try {
+      const res = await fetch("/api/engage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "comment",
+          entrega_num: currentChapter.entrega_num,
+          author_name: commentAuthor,
+          message: commentMessage,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setCommentFeedback(data.error || "No se pudo publicar tu comentario.");
+        return;
+      }
+      if (data.comment) {
+        setComments((prev) => [data.comment, ...prev]);
+      }
+      try {
+        localStorage.setItem("baudilio_reader_name", commentAuthor.trim());
+      } catch {
+        // ignore
+      }
+      setCommentMessage("");
+      setCommentFeedback("¡Gracias por escribir en La libreta abierta!");
+    } finally {
+      setCommentSubmitting(false);
+    }
+  };
+
+  const handleSubscribe = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentChapter) return;
+    setSubSubmitting(true);
+    setSubFeedback(null);
+    try {
+      const res = await fetch("/api/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contact: subContact,
+          contact_type: subType,
+          name: subName,
+          source_entrega: currentChapter.entrega_num,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setSubFeedback({ ok: false, text: data.error || "No se pudo completar el registro." });
+        return;
+      }
+      setSubFeedback({ ok: true, text: data.message });
+      setSubContact("");
+      setSubName("");
+    } finally {
+      setSubSubmitting(false);
+    }
+  };
+
   const getShareUrl = () => {
     if (typeof window === "undefined" || !currentChapter) return "";
     return `${window.location.origin}/entrega/${currentChapter.entrega_num}?utm_source=whatsapp&utm_medium=lector_compartido&utm_campaign=entrega${currentChapter.entrega_num}`;
@@ -353,6 +498,7 @@ export default function ReaderApp({
       page: "bg-[#FAF7F2] text-[#1F1D1A]",
       header: "bg-[#FAF7F2]/95 border-[#E6DDD0]",
       card: "bg-[#F3EDE3] border-[#E2D6C5]",
+      input: "bg-white border-[#D9CCB8] text-[#1F1D1A]",
       muted: "text-[#6B5F52]",
       accent: "text-[#8C4A27]",
       accentBg: "bg-[#8C4A27] text-[#FAF7F2] hover:bg-[#733B1E]",
@@ -364,6 +510,7 @@ export default function ReaderApp({
       page: "bg-[#F1E6D2] text-[#2B2118]",
       header: "bg-[#F1E6D2]/95 border-[#DFCFAF]",
       card: "bg-[#E8D9BE] border-[#D6C3A1]",
+      input: "bg-[#FAF3E6] border-[#CDB68E] text-[#2B2118]",
       muted: "text-[#6D5A47]",
       accent: "text-[#84411F]",
       accentBg: "bg-[#84411F] text-[#FAF3E6] hover:bg-[#6A3317]",
@@ -375,6 +522,7 @@ export default function ReaderApp({
       page: "bg-[#141311] text-[#E5DFD3]",
       header: "bg-[#141311]/95 border-[#2A2621]",
       card: "bg-[#1E1C19] border-[#302B25]",
+      input: "bg-[#141311] border-[#3B352D] text-[#E5DFD3]",
       muted: "text-[#A79E90]",
       accent: "text-[#D98B5F]",
       accentBg: "bg-[#C27144] text-[#141311] hover:bg-[#D98B5F]",
@@ -397,6 +545,8 @@ export default function ReaderApp({
 
   return (
     <div className={`min-h-screen transition-colors duration-200 ${themeClasses.page}`}>
+      <GoogleAnalytics gaId={settings.ga4_id} />
+
       {/* Barra fija de progreso de lectura */}
       <div className="fixed top-0 left-0 right-0 h-1 z-50 bg-transparent">
         <div
@@ -429,10 +579,11 @@ export default function ReaderApp({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               onClick={() => setSeriesOpen(true)}
-              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition hover:opacity-80 ${themeClasses.pill}`}
+              aria-label="Ver la serie de 9 libros"
+              className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium transition hover:opacity-80 ${themeClasses.pill}`}
             >
               <Library className="w-3.5 h-3.5" />
-              La Serie
+              <span className="hidden sm:inline">La Serie</span>
             </button>
 
             <div className={`inline-flex items-center rounded-lg p-0.5 ${themeClasses.pill}`}>
@@ -546,14 +697,12 @@ export default function ReaderApp({
 
             {currentChapter.status === "publicada" ? (
               <>
-                {/* Nota de bienvenida / contexto */}
                 {currentChapter.intro_note && (
                   <aside className={`rounded-xl border p-4 sm:p-5 mb-8 text-sm leading-relaxed ${themeClasses.card}`}>
                     <p className="italic">{currentChapter.intro_note}</p>
                   </aside>
                 )}
 
-                {/* Epígrafe de la libreta */}
                 {currentChapter.epigraph && currentChapter.entrega_num > 1 && (
                   <blockquote className={`border-l-2 border-[#8C4A27] pl-4 py-1 mb-8 font-serif italic text-base ${themeClasses.muted}`}>
                     «{currentChapter.epigraph}»
@@ -610,32 +759,146 @@ export default function ReaderApp({
                   })}
                 </article>
 
-                {/* Separador final */}
                 <div className="my-10 flex justify-center">
                   <span className={`text-sm tracking-[0.5em] ${themeClasses.muted}`}>· · ·</span>
                 </div>
 
-                {/* La libreta abierta (pregunta y respuesta por WhatsApp) */}
-                {currentChapter.question && (
-                  <section className={`rounded-2xl border p-5 sm:p-6 mb-6 ${themeClasses.card}`}>
+                {/* 1. LA LIBRETA ABIERTA: Reacciones + Comentarios reales + WhatsApp */}
+                <section className={`rounded-2xl border p-5 sm:p-6 mb-6 space-y-5 ${themeClasses.card}`}>
+                  <div>
                     <div className="flex items-center gap-2 text-xs uppercase tracking-wider font-semibold mb-2">
                       <BookOpen className={`w-4 h-4 ${themeClasses.accent}`} />
                       <span className={themeClasses.accent}>La libreta abierta</span>
                     </div>
-                    <p className="font-serif text-lg font-medium mb-4 leading-snug">
-                      {currentChapter.question}
-                    </p>
+                    {currentChapter.question && (
+                      <p className="font-serif text-lg font-medium leading-snug">
+                        {currentChapter.question}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Botones de reacción con contadores reales */}
+                  <div className="flex flex-wrap gap-2">
+                    {(
+                      [
+                        { key: "me_llego", label: "Me llegó", icon: Heart },
+                        { key: "buen_consejo", label: "Buen consejo", icon: Lightbulb },
+                        { key: "esperando_martes", label: "Esperando el martes", icon: Sparkles },
+                      ] as { key: ReactionType; label: string; icon: React.ComponentType<{ className?: string }> }[]
+                    ).map((item) => {
+                      const Icon = item.icon;
+                      const active = myReactions.includes(item.key);
+                      const count = reactions[item.key] || 0;
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => handleToggleReaction(item.key)}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border transition ${
+                            active
+                              ? "bg-[#8C4A27] text-white border-[#8C4A27]"
+                              : `${themeClasses.input} hover:border-[#8C4A27]`
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                          <span>{item.label}</span>
+                          <span className={`ml-0.5 px-1.5 py-0.5 rounded-full text-[11px] ${active ? "bg-white/20" : themeClasses.pill}`}>
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Caja de comentarios */}
+                  {engageDbReady && (
+                    <form onSubmit={handleSubmitComment} className="space-y-3 pt-2 border-t border-current/10">
+                      <p className={`text-xs font-medium ${themeClasses.muted}`}>
+                        Deja tu comentario en esta página o responde al autor por WhatsApp:
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <input
+                          type="text"
+                          required
+                          placeholder="Tu nombre"
+                          value={commentAuthor}
+                          onChange={(e) => setCommentAuthor(e.target.value)}
+                          className={`px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-[#8C4A27] ${themeClasses.input}`}
+                        />
+                        <input
+                          type="text"
+                          required
+                          placeholder="Escribe tu comentario o recuerdo..."
+                          value={commentMessage}
+                          onChange={(e) => setCommentMessage(e.target.value)}
+                          className={`sm:col-span-2 px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-[#8C4A27] ${themeClasses.input}`}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="submit"
+                          disabled={commentSubmitting}
+                          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition ${themeClasses.accentBg}`}
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          {commentSubmitting ? "Publicando..." : "Publicar comentario"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleReplyWhatsApp}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-medium bg-[#1F7A4D] text-white hover:bg-[#19633E] transition"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          Responder por WhatsApp
+                        </button>
+                      </div>
+                      {commentFeedback && (
+                        <p className={`text-xs font-medium ${themeClasses.accent}`}>
+                          {commentFeedback}
+                        </p>
+                      )}
+                    </form>
+                  )}
+
+                  {!engageDbReady && (
                     <button
+                      type="button"
                       onClick={handleReplyWhatsApp}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium bg-[#1F7A4D] text-white hover:bg-[#19633E] transition shadow-sm"
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium bg-[#1F7A4D] text-white hover:bg-[#19633E] transition"
                     >
                       <MessageCircle className="w-4 h-4" />
                       Responder al autor por WhatsApp
                     </button>
-                  </section>
-                )}
+                  )}
 
-                {/* Tarjeta visual para compartir */}
+                  {/* Lista de comentarios publicados */}
+                  {comments.length > 0 && (
+                    <div className="pt-3 border-t border-current/10 space-y-3">
+                      <p className={`text-xs font-semibold flex items-center gap-1.5 ${themeClasses.muted}`}>
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        Comentarios de lectores ({comments.length})
+                      </p>
+                      <div className="space-y-2.5">
+                        {comments.map((c) => (
+                          <div
+                            key={c.id}
+                            className={`rounded-xl border p-3.5 text-sm ${themeClasses.input}`}
+                          >
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <span className="font-semibold text-xs">{c.author_name}</span>
+                              <span className={`text-[11px] ${themeClasses.muted}`}>
+                                {formatCommentDate(c.created_at)}
+                              </span>
+                            </div>
+                            <p className="text-sm leading-relaxed">{c.message}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                {/* 2. Tarjeta visual para compartir por WhatsApp */}
                 <section className={`rounded-2xl border p-5 sm:p-6 mb-6 ${themeClasses.card}`}>
                   {currentChapter.quote && (
                     <blockquote className="font-serif italic text-lg sm:text-xl leading-relaxed mb-4">
@@ -648,7 +911,7 @@ export default function ReaderApp({
                   <div className="flex flex-wrap gap-2.5">
                     <button
                       onClick={handleShareWhatsApp}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium bg-[#25D366] text-[#0E2A19] hover:bg-[#20BD5A] transition font-semibold"
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-[#25D366] text-[#0E2A19] hover:bg-[#20BD5A] transition"
                     >
                       <Share2 className="w-4 h-4" />
                       Compartir por WhatsApp
@@ -663,7 +926,7 @@ export default function ReaderApp({
                   </div>
                 </section>
 
-                {/* Adelanto de la siguiente entrega */}
+                {/* 3. Adelanto de la siguiente entrega */}
                 {currentChapter.next_teaser && (
                   <section className={`rounded-2xl border p-5 mb-6 ${themeClasses.card}`}>
                     <p className={`text-xs uppercase tracking-wider font-semibold mb-1.5 ${themeClasses.accent}`}>
@@ -672,9 +935,97 @@ export default function ReaderApp({
                     <p className="text-sm leading-relaxed">{currentChapter.next_teaser}</p>
                   </section>
                 )}
+
+                {/* 4. Tarjeta de suscripción / recordatorio de martes */}
+                <section className={`rounded-2xl border p-5 sm:p-6 mb-6 ${themeClasses.card}`}>
+                  <div className="flex items-center gap-2 text-xs uppercase tracking-wider font-semibold mb-1.5">
+                    <Bell className={`w-4 h-4 ${themeClasses.accent}`} />
+                    <span className={themeClasses.accent}>Recibe cada martes a las 8:00 a.m.</span>
+                  </div>
+                  <p className={`text-sm mb-4 leading-relaxed ${themeClasses.muted}`}>
+                    Deja tu correo o tu WhatsApp para que te avisemos en cuanto salga el próximo capítulo de <em>Baudilio</em>.
+                  </p>
+
+                  <form onSubmit={handleSubscribe} className="space-y-3">
+                    <div className="inline-flex rounded-xl p-1 border border-current/10 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setSubType("email")}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                          subType === "email" ? themeClasses.accentBg : themeClasses.muted
+                        }`}
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        Correo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSubType("whatsapp")}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                          subType === "whatsapp" ? themeClasses.accentBg : themeClasses.muted
+                        }`}
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        WhatsApp
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <input
+                        type="text"
+                        placeholder="Tu nombre (opcional)"
+                        value={subName}
+                        onChange={(e) => setSubName(e.target.value)}
+                        className={`px-3.5 py-2.5 rounded-xl border text-sm ${themeClasses.input}`}
+                      />
+                      <input
+                        type={subType === "email" ? "email" : "tel"}
+                        required
+                        placeholder={
+                          subType === "email"
+                            ? "tu-correo@ejemplo.com"
+                            : "Ej. +502 5555-1234"
+                        }
+                        value={subContact}
+                        onChange={(e) => setSubContact(e.target.value)}
+                        className={`sm:col-span-2 px-3.5 py-2.5 rounded-xl border text-sm ${themeClasses.input}`}
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="submit"
+                        disabled={subSubmitting}
+                        className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition ${themeClasses.accentBg}`}
+                      >
+                        {subSubmitting ? "Registrando..." : "Avisarme cada martes"}
+                      </button>
+                      {settings.whatsapp_group_url && (
+                        <a
+                          href={settings.whatsapp_group_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-[#25D366] text-[#0E2A19] hover:bg-[#20BD5A] transition"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          Unirme al grupo de avisos
+                        </a>
+                      )}
+                    </div>
+
+                    {subFeedback && (
+                      <p
+                        className={`text-xs font-medium ${
+                          subFeedback.ok ? "text-emerald-700" : "text-red-700"
+                        }`}
+                      >
+                        {subFeedback.text}
+                      </p>
+                    )}
+                  </form>
+                </section>
               </>
             ) : (
-              /* Vista cuando la entrega aún está en estado Próximamente */
               <section className={`rounded-2xl border p-8 text-center my-8 ${themeClasses.card}`}>
                 <div className="w-12 h-12 rounded-full bg-[#8C4A27]/15 text-[#8C4A27] mx-auto flex items-center justify-center mb-4">
                   <Lock className="w-5 h-5" />
@@ -758,7 +1109,7 @@ export default function ReaderApp({
                     onClick={handleBuyClick}
                     className={`shrink-0 inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-medium transition ${themeClasses.accentBg}`}
                   >
-                    Ver catálogo
+                    Ver edición / catálogo
                     <ExternalLink className="w-4 h-4" />
                   </a>
                 </div>
@@ -832,7 +1183,7 @@ export default function ReaderApp({
                       <span
                         className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
                           isPublished
-                            ? "bg-emerald-700/15 text-emerald-700 dark:text-emerald-400"
+                            ? "bg-emerald-700/15 text-emerald-700"
                             : themeClasses.pill
                         }`}
                       >

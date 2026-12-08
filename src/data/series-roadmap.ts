@@ -5,8 +5,10 @@ export const DEFAULT_SETTINGS: SiteSettings = {
   author_name: "Moris Polanco",
   schedule_banner: "Nueva entrega todos los martes a las 8:00 a.m. · Desde el 8 de diciembre",
   whatsapp_number: "",
+  whatsapp_group_url: "",
+  ga4_id: "",
   store_enabled: true,
-  store_title: "Catálogo de Editorial Arjé",
+  store_title: "Edición completa y catálogo de Editorial Arjé",
   store_description:
     "Explora las obras de Moris Polanco y reserva la edición completa de Baudilio cuando concluya la temporada en el blog.",
   store_url: "https://payhip.com/EditorialArje",
