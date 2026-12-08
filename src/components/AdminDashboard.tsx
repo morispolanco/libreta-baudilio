@@ -143,17 +143,16 @@ export default function AdminDashboard() {
   const [savingSettings, setSavingSettings] = useState(false);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Generador WhatsApp UTM
   const [waEntrega, setWaEntrega] = useState<number>(1);
   const [waGroup, setWaGroup] = useState<string>("primos");
   const [waCustomGroup, setWaCustomGroup] = useState<string>("");
   const [waStyle, setWaStyle] = useState<"primos" | "general">("primos");
   const [copiedField, setCopiedField] = useState<string>("");
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(""), 3400);
-  };
+  }, []);
 
   useEffect(() => {
     try {
@@ -453,7 +452,6 @@ export default function AdminDashboard() {
     }
   };
 
-  // Generador WhatsApp UTM
   const selectedWaChapter = useMemo(
     () => chapters.find((c) => c.entrega_num === waEntrega) || chapters[0],
     [chapters, waEntrega]
@@ -573,7 +571,6 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* Barra superior administrativa */}
       <header className="sticky top-0 z-30 bg-white border-b border-[#E6DDD0]">
         <div className="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -621,7 +618,6 @@ export default function AdminDashboard() {
           </div>
         </div>
 
-        {/* 4 Pestañas principales */}
         <div className="max-w-6xl mx-auto px-4 flex gap-1 overflow-x-auto">
           {[
             { id: "analitica", label: "1. Analítica en vivo", icon: BarChart3 },
@@ -670,10 +666,8 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* ==================== PESTAÑA 1: ANALÍTICA ==================== */}
         {tab === "analitica" && (
           <div className="space-y-6">
-            {/* Barra de filtros y acciones */}
             <div className="bg-white rounded-2xl border border-[#E6DDD0] p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 {(
@@ -778,7 +772,6 @@ export default function AdminDashboard() {
               </div>
             )}
 
-            {/* 8 Tarjetas KPI */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <div className="bg-white rounded-2xl border border-[#E6DDD0] p-4">
                 <p className="text-xs text-[#6B5F52] flex items-center gap-1.5 mb-1">
@@ -796,9 +789,7 @@ export default function AdminDashboard() {
                 <p className="text-2xl font-bold">
                   {formatDuration(analytics?.kpis.avgDurationSec ?? 0)}
                 </p>
-                <p className="text-[11px] text-[#6B5F52]">
-                  Lectura activa en pantalla
-                </p>
+                <p className="text-[11px] text-[#6B5F52]">Lectura activa en pantalla</p>
               </div>
               <div className="bg-white rounded-2xl border border-[#E6DDD0] p-4">
                 <p className="text-xs text-[#6B5F52] flex items-center gap-1.5 mb-1">
@@ -852,7 +843,6 @@ export default function AdminDashboard() {
               </div>
             </div>
 
-            {/* Gráfica Recharts 1: Evolución diaria */}
             <section className="bg-white rounded-2xl border border-[#E6DDD0] p-5">
               <div className="mb-4">
                 <h2 className="font-serif font-bold text-base">
@@ -894,7 +884,6 @@ export default function AdminDashboard() {
               </div>
             </section>
 
-            {/* Gráficas Recharts 2 y 3: Procedencia (UTM) + Dispositivos */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <section className="bg-white rounded-2xl border border-[#E6DDD0] p-5">
                 <h2 className="font-serif font-bold text-base mb-1">
@@ -996,15 +985,12 @@ export default function AdminDashboard() {
               </section>
             </div>
 
-            {/* Ubicación + Rendimiento por entrega */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               <section className="bg-white rounded-2xl border border-[#E6DDD0] p-5">
                 <h2 className="font-serif font-bold text-base mb-1 flex items-center gap-1.5">
                   <Globe className="w-4 h-4 text-[#8C4A27]" /> Ciudades y Países
                 </h2>
-                <p className="text-xs text-[#6B5F52] mb-4">
-                  Detectados automáticamente por Vercel
-                </p>
+                <p className="text-xs text-[#6B5F52] mb-4">Detectados automáticamente por Vercel</p>
                 {analytics?.byCity.length ? (
                   <div className="space-y-2.5">
                     {analytics.byCity.map((item) => (
@@ -1047,7 +1033,9 @@ export default function AdminDashboard() {
                       {analytics.byChapter.map((row) => (
                         <tr key={row.entrega_num} className="border-b border-[#F6F1E9]">
                           <td className="py-2.5 pr-3 font-medium">
-                            {row.entrega_num === 0 ? "Portada (Landing)" : `#${row.entrega_num} · ${row.title}`}
+                            {row.entrega_num === 0
+                              ? "Portada (Landing)"
+                              : `#${row.entrega_num} · ${row.title}`}
                           </td>
                           <td className="py-2.5 px-2">{row.views}</td>
                           <td className="py-2.5 px-2">{row.uniqueVisitors}</td>
@@ -1068,7 +1056,6 @@ export default function AdminDashboard() {
               </section>
             </div>
 
-            {/* Últimas 50 visitas */}
             <section className="bg-white rounded-2xl border border-[#E6DDD0] p-5 overflow-x-auto">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <div>
@@ -1119,7 +1106,9 @@ export default function AdminDashboard() {
                             )}
                           </td>
                           <td className="py-2 px-2 font-medium whitespace-nowrap">
-                            {v.entrega_num === 0 ? "Portada" : `Entrega ${v.entrega_num ?? 1}`}
+                            {v.entrega_num === 0
+                              ? "Portada"
+                              : `Entrega ${v.entrega_num ?? 1}`}
                           </td>
                           <td className="py-2 px-2">{sourceLabel}</td>
                           <td className="py-2 px-2">{locationLabel}</td>
@@ -1154,10 +1143,8 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* ==================== PESTAÑA 2: ENTREGAS, COMENTARIOS Y SUSCRIPTORES ==================== */}
         {tab === "entregas" && (
           <div className="space-y-5">
-            {/* Sub-pestañas */}
             <div className="flex flex-wrap gap-2">
               <button
                 onClick={() => setContentSubTab("capitulos")}
@@ -1405,7 +1392,7 @@ export default function AdminDashboard() {
                     </label>
                     <input
                       type="url"
-                      placeholder="https://.../entrega-1-voz-latina.mp3"
+                      placeholder="https://tu-servidor.com/audios/entrega-1.mp3"
                       value={editingChapter.audio_url || ""}
                       onChange={(e) =>
                         setEditingChapter({ ...editingChapter, audio_url: e.target.value })
@@ -1413,7 +1400,6 @@ export default function AdminDashboard() {
                       className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm font-mono"
                     />
                   </div>
-
 
                   <div className="flex justify-end gap-2 pt-2">
                     <button
@@ -1620,7 +1606,11 @@ export default function AdminDashboard() {
                           </td>
                           <td className="py-2 px-2 font-mono">{s.contact}</td>
                           <td className="py-2 px-2">
-                            {s.source_entrega === 0 ? "Portada" : s.source_entrega ? `Entrega ${s.source_entrega}` : "—"}
+                            {s.source_entrega === 0
+                              ? "Portada"
+                              : s.source_entrega
+                              ? `Entrega ${s.source_entrega}`
+                              : "—"}
                           </td>
                           <td className="py-2 pl-2 text-right">
                             <button
@@ -1640,7 +1630,6 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* ==================== PESTAÑA 3: DIFUSIÓN WHATSAPP ==================== */}
         {tab === "whatsapp" && (
           <div className="bg-white rounded-2xl border border-[#E6DDD0] p-5 sm:p-6 space-y-5">
             <div>
@@ -1652,7 +1641,7 @@ export default function AdminDashboard() {
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
-                <label className="block text-xs font-semibold mb-1.5">1. Elige la entrega</label>
+                <label className="block text-xs font-semibold mb-1.5">1. Elige el destino</label>
                 <select
                   value={waEntrega}
                   onChange={(e) => setWaEntrega(Number(e.target.value))}
@@ -1763,7 +1752,6 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* ==================== PESTAÑA 4: NEGOCIO, GA4 Y RESPALDO ==================== */}
         {tab === "ajustes" && settings && (
           <div className="space-y-5">
             <form
@@ -1914,25 +1902,6 @@ export default function AdminDashboard() {
                 />
               </div>
 
-              
-                  <div>
-                    <label className="block text-[11px] text-[#6B5F52] mb-1">Velocidad base</label>
-                    <select
-                      value={String(settings.tts_rate ?? 0.96)}
-                      onChange={(e) =>
-                        setSettings({ ...settings, tts_rate: Number(e.target.value) })
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-[#DFD4C3] text-sm bg-white"
-                    >
-                      <option value="0.9">0.90x · Pausada y clara</option>
-                      <option value="0.96">0.96x · Natural (recomendada)</option>
-                      <option value="1.06">1.06x · Ágil</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-
               <div className="max-w-xs">
                 <label className="block text-xs font-semibold mb-1">
                   Cambiar PIN administrativo (dejar vacío para conservar el actual)
@@ -1956,7 +1925,6 @@ export default function AdminDashboard() {
               </button>
             </form>
 
-            {/* Copia de seguridad JSON */}
             <section className="bg-white rounded-2xl border border-[#E6DDD0] p-5 sm:p-6">
               <h2 className="font-serif font-bold text-lg mb-1">
                 Copia de seguridad (Exportar / Importar JSON)
